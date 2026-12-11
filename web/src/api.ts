@@ -225,6 +225,7 @@ export type KaggleState = {
   ready_at?: string;
   updated_at?: string;
   kaggle_status?: string;
+  log_error?: string;
 }
 
 export type KaggleQuota = {used_hours: number; total_hours: number; refresh_time?: string}

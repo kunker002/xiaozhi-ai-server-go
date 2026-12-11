@@ -31,16 +31,20 @@ func TestKaggleService(t *testing.T) {
 	var pushed kaggle.SaveKernelRequest
 	var pushAuth string
 	shutdown := ""
+	healthy := false         // models loaded
+	stopStatus := "COMPLETE" // what Kaggle reports after a stop
 
 	// Fake notebook gateway behind "ngrok".
 	gw := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/health":
-			w.Write([]byte(`{"ok":true}`))
+			mu.Lock()
+			fmt.Fprintf(w, `{"ok":%v,"asr":null,"tts":null}`, healthy)
+			mu.Unlock()
 		case "/admin/shutdown":
 			mu.Lock()
 			shutdown = r.Header.Get("Authorization")
-			status = "COMPLETE"
+			status = stopStatus
 			mu.Unlock()
 			w.Write([]byte(`{"ok":true}`))
 		default:
@@ -207,21 +211,37 @@ func TestKaggleService(t *testing.T) {
 	if auto.NgrokToken != "ngrok-secret" || !strings.HasPrefix(auto.APIKey, "xz-") || auto.Config["ASR_ENGINE"] != "qwen3" || auto.Config["MAX_HOURS"] != 6.0 {
 		t.Fatalf("auto config: %+v", auto)
 	}
-	// Wait for the URL from the log and the health check.
 	type view struct {
 		Settings kaggle.Settings `json:"settings"`
 		State    kaggleState     `json:"state"`
 		Logs     []string        `json:"logs"`
 	}
 	var v view
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		call("GET", "/api/kaggle", tok, nil, &v)
-		if v.State.Phase == phaseRunning {
-			break
+	waitPhase := func(phase string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			call("GET", "/api/kaggle", tok, nil, &v)
+			if v.State.Phase == phase {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
 		}
-		time.Sleep(50 * time.Millisecond)
+		t.Fatalf("want phase %s, got %+v", phase, v.State)
 	}
+	// The gateway is up (URL in the log) while the models still load.
+	waitPhase(phaseStarting)
+	for deadline := time.Now().Add(5 * time.Second); v.State.PublicURL == "" && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+		call("GET", "/api/kaggle", tok, nil, &v)
+	}
+	if v.State.PublicURL != gw.URL+"/v1" {
+		t.Fatalf("no public url while starting: %+v", v.State)
+	}
+	mu.Lock()
+	healthy = true
+	mu.Unlock()
+	waitPhase(phaseRunning)
 	if v.State.Phase != phaseRunning || v.State.PublicURL != gw.URL+"/v1" || len(v.Logs) == 0 {
 		t.Fatalf("not running: %+v logs=%v", v.State, v.Logs)
 	}
@@ -256,15 +276,28 @@ func TestKaggleService(t *testing.T) {
 		t.Fatalf("shutdown auth: %q", shutdown)
 	}
 	mu.Unlock()
-	deadline = time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		call("GET", "/api/kaggle", tok, nil, &v)
-		if v.State.Phase == phaseStopped {
-			break
-		}
+	waitPhase(phaseStopped)
+
+	// Stopping while the models are still loading: the notebook aborts its run, which Kaggle
+	// reports as ERROR; after a stop request that counts as stopped.
+	mu.Lock()
+	healthy, stopStatus, shutdown = false, "ERROR", ""
+	mu.Unlock()
+	if code := call("POST", "/api/kaggle/start", tok, nil, nil); code != 200 {
+		t.Fatalf("restart: %d", code)
+	}
+	waitPhase(phaseStarting)
+	for deadline := time.Now().Add(5 * time.Second); v.State.PublicURL == "" && time.Now().Before(deadline); {
 		time.Sleep(50 * time.Millisecond)
+		call("GET", "/api/kaggle", tok, nil, &v)
 	}
-	if v.State.Phase != phaseStopped {
-		t.Fatalf("not stopped: %+v", v.State)
+	if code := call("POST", "/api/kaggle/stop", tok, nil, nil); code != 200 {
+		t.Fatalf("stop while starting: %d", code)
 	}
+	waitPhase(phaseStopped)
+	mu.Lock()
+	if shutdown == "" {
+		t.Fatal("shutdown not sent while starting")
+	}
+	mu.Unlock()
 }

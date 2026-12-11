@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -48,6 +50,7 @@ type kaggleState struct {
 	ReadyAt    time.Time `json:"ready_at,omitempty"`
 	UpdatedAt  time.Time `json:"updated_at,omitempty"`
 	KaggleStat string    `json:"kaggle_status,omitempty"`
+	LogError   string    `json:"log_error,omitempty"` // last error reading the Kaggle log
 }
 
 func (st kaggleState) active() bool {
@@ -200,6 +203,9 @@ func (m *kaggleManager) start(ctx context.Context) error {
 	m.update(func(st *kaggleState) {
 		st.Phase, st.Message = phaseQueued, "已提交，等待 Kaggle 分配 GPU"
 		st.KernelURL, st.Version = kernelURL, resp.VersionNumber
+		if s.NgrokDomain != "" { // a fixed domain is known before the log shows it
+			st.PublicURL = "https://" + s.NgrokDomain + "/v1"
+		}
 	})
 	m.startMonitor()
 	return nil
@@ -213,25 +219,35 @@ func (m *kaggleManager) stop(ctx context.Context) error {
 		return errors.New("Kaggle 语音服务没有在运行")
 	}
 	if st.PublicURL == "" {
-		m.update(func(st *kaggleState) {
-			st.Message = "服务还没启动完成，无法远程停止。请到 Kaggle 页面点 Cancel run 停止。"
-		})
-		return errors.New("服务还没启动完成，无法远程停止，请到 Kaggle 页面手动停止")
+		if st.Phase == phaseQueued || st.Phase == phasePushing {
+			return errors.New("notebook 还在排队等待 GPU，平台无法远程停止。请点「在 Kaggle 上停止」，在 Kaggle 页面点 Cancel run")
+		}
+		return errors.New("notebook 还没连上 ngrok（通常运行后 1 分钟内连上），请稍后再试，或点「在 Kaggle 上停止」")
 	}
 	base := strings.TrimSuffix(st.PublicURL, "/v1")
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, base+"/admin/shutdown", nil)
 	req.Header.Set("Authorization", "Bearer "+s.ServiceKey)
-	resp, err := m.health.Do(req)
-	if err != nil {
-		return fmt.Errorf("无法连接 notebook：%v，请到 Kaggle 页面手动停止", err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("notebook 拒绝停止请求（HTTP %d），请到 Kaggle 页面手动停止", resp.StatusCode)
-	}
+	// Mark the stop first: the notebook may exit before the request returns.
+	prev := st.Phase
 	m.update(func(st *kaggleState) {
 		st.Phase, st.Message = phaseStopping, "已发送停止请求，等待 notebook 退出"
 	})
+	fail := func(err error) error {
+		m.update(func(st *kaggleState) {
+			if st.Phase == phaseStopping {
+				st.Phase, st.Message = prev, err.Error()
+			}
+		})
+		return err
+	}
+	resp, err := m.health.Do(req)
+	if err != nil {
+		return fail(fmt.Errorf("无法连接 notebook（%v），请点「在 Kaggle 上停止」", err))
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fail(fmt.Errorf("notebook 没有响应停止请求（HTTP %d），可能还没连上 ngrok，请稍后再试或点「在 Kaggle 上停止」", resp.StatusCode))
+	}
 	m.startMonitor()
 	return nil
 }
@@ -322,6 +338,10 @@ func (m *kaggleManager) check(ctx context.Context, failures *int) bool {
 		if err := m.checkHealth(ctx, st.PublicURL); err != nil {
 			if st.Phase == phaseRunning {
 				m.update(func(st *kaggleState) { st.Message = "服务暂时无法访问：" + err.Error() })
+			} else {
+				m.update(func(st *kaggleState) {
+					st.Phase, st.Message = phaseStarting, "运行中：正在安装依赖、下载并加载模型（首次约 5 到 15 分钟），可以随时停止"
+				})
 			}
 			return true
 		}
@@ -338,7 +358,7 @@ func (m *kaggleManager) check(ctx context.Context, failures *int) bool {
 	default: // COMPLETE, ERROR, CANCEL_ACKNOWLEDGED
 		msg := "已停止"
 		phase := phaseStopped
-		if ks.Status == kaggle.StatusError {
+		if ks.Status == kaggle.StatusError && st.Phase != phaseStopping {
 			phase, msg = phaseError, "notebook 运行出错"
 			if ks.FailureMessage != "" {
 				msg += "：" + ks.FailureMessage
@@ -357,9 +377,16 @@ func (m *kaggleManager) checkHealth(ctx context.Context, publicURL string) error
 	if err != nil {
 		return err
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	// the gateway answers before the models are loaded; it is ready once ok is true
+	var h struct {
+		OK bool `json:"ok"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&h); err != nil || !h.OK {
+		return errors.New("模型还在加载")
 	}
 	return nil
 }
@@ -410,6 +437,14 @@ func (m *kaggleManager) followLogs(ctx context.Context) {
 				m.addLog(line)
 			})
 		}
+		if ctx.Err() != nil {
+			return
+		}
+		logErr := ""
+		if err != nil {
+			logErr = "读取 Kaggle 日志失败：" + err.Error()
+		}
+		m.update(func(st *kaggleState) { st.LogError = logErr })
 		st, _ := m.snapshot()
 		if !st.active() {
 			return
