@@ -31,15 +31,19 @@ type Server struct {
 	admin    *auth.Signer
 	web      fs.FS
 	upgrader websocket.Upgrader
+	kaggle   *kaggleManager
 }
 
 func New(cfg *config.Config, st *store.Store, sm *session.Manager, log *slog.Logger, web fs.FS) *Server {
-	return &Server{
+	s := &Server{
 		cfg: cfg, store: st, sessions: sm, log: log, web: web,
 		device:   auth.NewSigner(cfg.Server.Auth.Secret, time.Duration(cfg.Server.Auth.ExpireSeconds)*time.Second),
 		admin:    auth.NewSigner(cfg.Admin.Secret, 7*24*time.Hour),
 		upgrader: websocket.Upgrader{ReadBufferSize: 4096, WriteBufferSize: 4096, CheckOrigin: func(*http.Request) bool { return true }},
 	}
+	s.kaggle = newKaggleManager(s)
+	s.kaggle.resume()
+	return s
 }
 
 func (s *Server) Handler() http.Handler {
@@ -80,6 +84,11 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/mcp-servers/test", s.handleTestMCPServer)
 	api.HandleFunc("POST /api/mcp-servers/import", s.handleImportMCPServers)
 	api.HandleFunc("GET /api/test-client", s.handleTestClient)
+	api.HandleFunc("GET /api/kaggle", s.handleGetKaggle)
+	api.HandleFunc("PUT /api/kaggle", s.handleSaveKaggle)
+	api.HandleFunc("POST /api/kaggle/test", s.handleTestKaggle)
+	api.HandleFunc("POST /api/kaggle/start", s.handleStartKaggle)
+	api.HandleFunc("POST /api/kaggle/stop", s.handleStopKaggle)
 	api.HandleFunc("GET /api/users", s.handleListUsers)
 	api.HandleFunc("POST /api/users", s.handleSaveUser)
 	api.HandleFunc("PUT /api/users/{id}", s.handleSaveUser)
