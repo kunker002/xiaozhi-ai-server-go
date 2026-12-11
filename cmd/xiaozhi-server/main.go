@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kunker002/xiaozhi-ai-server-go/internal/config"
+	"github.com/kunker002/xiaozhi-ai-server-go/internal/mcphub"
 	"github.com/kunker002/xiaozhi-ai-server-go/internal/server"
 	"github.com/kunker002/xiaozhi-ai-server-go/internal/session"
 	"github.com/kunker002/xiaozhi-ai-server-go/internal/store"
@@ -49,7 +50,14 @@ func main() {
 		log.Warn("the manager console uses the default password; change admin.password in config.yaml")
 	}
 
+	hub := mcphub.New(st, log)
+	if err := hub.Reload(); err != nil {
+		log.Error("load mcp servers", "err", err)
+	}
+	defer hub.Close()
+
 	sm := session.NewManager(cfg, st, log)
+	sm.SetMCP(hub)
 	srv := server.New(cfg, st, sm, log, web.FS())
 	httpSrv := &http.Server{Addr: cfg.Server.Addr, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 

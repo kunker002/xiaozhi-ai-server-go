@@ -8,6 +8,7 @@ import {LoginPage} from './pages/Login';
 import {DashboardPage} from './pages/Dashboard';
 import {AgentsPage} from './pages/Agents';
 import {ModelsPage} from './pages/Models';
+import {MCPPage} from './pages/MCP';
 import {DevicesPage} from './pages/Devices';
 import {HistoryPage} from './pages/History';
 import {PlaygroundPage} from './pages/Playground';
@@ -16,6 +17,7 @@ const NAV = [
   {href: '/', label: '概览', icon: 'info'},
   {href: '/agents', label: '智能体', icon: 'wrench'},
   {href: '/models', label: '模型配置', icon: 'viewColumns'},
+  {href: '/mcp', label: 'MCP 服务', icon: 'externalLink'},
   {href: '/devices', label: '设备管理', icon: 'menu'},
   {href: '/history', label: '聊天记录', icon: 'clock'},
   {href: '/playground', label: '在线测试', icon: 'microphone'},
@@ -68,6 +70,7 @@ export function App() {
         <Route path="/" element={<DashboardPage />} />
         <Route path="/agents" element={<AgentsPage />} />
         <Route path="/models" element={<ModelsPage />} />
+        <Route path="/mcp" element={<MCPPage />} />
         <Route path="/devices" element={<DevicesPage />} />
         <Route path="/history" element={<HistoryPage />} />
         <Route path="/playground" element={<PlaygroundPage />} />

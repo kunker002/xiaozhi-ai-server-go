@@ -6,8 +6,9 @@
 - 兼容官方固件：WebSocket 协议（hello / listen / abort / mcp / tts / stt / llm 表情）、二进制协议 v1/v2/v3、OTA 接口与设备 Token 格式
 - 语音管线：Opus 解码 → VAD 断句 → 语音识别 → 大模型流式输出 → 按句合成 → Opus 编码实时下发
 - 设备 MCP：自动握手并读取设备工具（音量、亮度、拍照等），交给大模型以 function calling 调用
+- 外部 MCP：在控制台接入任意 MCP 服务（stdio / SSE / Streamable HTTP），工具与设备工具一起交给大模型
 - 模型接入：ASR / LLM / TTS 全部使用 OpenAI 兼容接口，可对接 DeepSeek、通义千问、智谱、豆包、Ollama、硅基流动（SenseVoice / CosyVoice2）、OpenAI 等
-- 控制台：概览、智能体（角色与模型组合）、模型配置（含连通性测试）、设备管理（绑定智能体）、聊天记录、浏览器在线语音测试
+- 控制台：概览、智能体（角色与模型组合）、模型配置（含连通性测试）、MCP 服务、设备管理（绑定智能体）、聊天记录、浏览器在线语音测试
 
 ## 快速开始
 
@@ -61,12 +62,39 @@ make build    # 输出 bin/xiaozhi-server
 
 想用免费 GPU 自己跑开源的 SenseVoice、Qwen3-ASR、FireRedASR2、CosyVoice 或 Qwen3-TTS，可以参考 [deploy/kaggle](deploy/kaggle/README.md)：在 Kaggle notebook 里启动 OpenAI 兼容的语音服务，通过 ngrok 暴露给本服务。
 
+## 外部 MCP 服务
+
+在控制台「MCP 服务」页面可以接入外部 MCP 服务（高德地图、搜索、Home Assistant、数据库、自己写的工具等）。服务端作为 MCP 客户端保持连接，把这些服务的工具和设备工具一起交给大模型调用，对所有智能体生效。
+
+- 接入方式：
+  - **Streamable HTTP**：填 URL（如 `https://example.com/mcp`），可加请求头（如 `Authorization: Bearer xxx`）
+  - **SSE**：旧版 HTTP+SSE 协议，填 SSE 地址（如 `https://mcp.amap.com/sse?key=...`）
+  - **stdio**：在服务端机器上启动本地进程，如 `npx -y @modelcontextprotocol/server-filesystem /data` 或 `uvx mcp-server-fetch`
+- 「导入 JSON」支持 Claude Desktop、Cursor、xiaozhi-esp32-server 通用的格式：
+
+  ```json
+  {
+    "mcpServers": {
+      "amap": {"url": "https://mcp.amap.com/sse?key=你的高德Key"},
+      "fetch": {"command": "uvx", "args": ["mcp-server-fetch"]},
+      "search": {"type": "streamable-http", "url": "https://example.com/mcp", "headers": {"Authorization": "Bearer xxx"}}
+    }
+  }
+  ```
+
+  `type` 可省略：有 `command` 视为 stdio，URL 以 `/sse` 结尾视为 SSE，其余按 Streamable HTTP；`"disabled": true` 导入为停用状态。
+- 「测试连接」会连一次并列出工具；「开放的工具」可只开放部分工具（留空全部开放），工具太多会占用大模型上下文、拖慢回复。
+- 连接断开会自动重连（指数退避，最长 5 分钟），服务端发来工具列表变更通知时会自动刷新。
+- 工具名会转成大模型可用的格式（`.` 等字符替换为 `_`）；与内置工具或设备工具重名时以后者为准，多个 MCP 服务之间重名时自动加 `_s<编号>` 后缀。
+- 请求头和环境变量中名字含 key / secret / token / auth 的值在控制台中只显示为 `••••••`。
+- stdio 方式会在服务端执行控制台里填写的命令，请保管好管理员密码。官方 Docker 镜像不含 Node.js / Python，需要 `npx` / `uvx` 时请自行在镜像中安装，或改用 HTTP 方式接入。
+
 ## 会话流程
 
 1. 设备发送 `hello`（可声明 `features.mcp`），服务端回复 `hello` 与下行音频参数（默认 opus 24kHz / 60ms）
 2. 设备 `listen start`（auto / manual / realtime）后上传 Opus 音频；auto 模式由服务端 VAD 判断一句话结束，manual 模式在 `listen stop` 时识别
 3. 识别结果以 `stt` 下发，随后 `tts start` → 每句 `sentence_start`（带文本）+ Opus 音频帧 → `tts stop`
-4. 大模型可调用内置工具（`get_current_time`、`end_conversation`）和设备 MCP 工具，最多 `chat.max_tool_rounds` 轮
+4. 大模型可调用内置工具（`get_current_time`、`end_conversation`）、设备 MCP 工具和外部 MCP 工具，最多 `chat.max_tool_rounds` 轮
 5. `listen detect` 携带文本时：唤醒词直接回复问候语，其他文本直接进入对话；`abort` 立即打断播报
 6. 说出退出词或空闲超过 `chat.idle_timeout_seconds` 秒后断开
 
@@ -77,12 +105,13 @@ make build    # 输出 bin/xiaozhi-server
 ```
 cmd/xiaozhi-server      入口
 internal/config         配置加载
-internal/store          SQLite 存储（模型、智能体、设备、聊天记录）
+internal/store          SQLite 存储（模型、智能体、设备、MCP 服务、聊天记录）
 internal/auth           设备 Token 与控制台登录 Token
 internal/audio          PCM / WAV / Opus / 二进制协议
 internal/vad            能量 VAD
 internal/providers      asr / llm / tts（OpenAI 兼容）
 internal/session        设备会话：协议处理、对话管线、设备 MCP
+internal/mcphub         外部 MCP 服务连接（stdio / SSE / Streamable HTTP）
 internal/server         HTTP 路由、OTA、管理 API
 web/                    Astryx + React 控制台（构建产物嵌入二进制）
 ```
@@ -93,7 +122,9 @@ web/                    Astryx + React 控制台（构建产物嵌入二进制�
 make test
 ```
 
-`internal/server/e2e_test.go` 用模拟的 OpenAI 兼容服务走完整链路：OTA → WebSocket hello → 设备 MCP 握手 → Opus 语音上行 → VAD → ASR → LLM 调用设备工具 → TTS → Opus 下行 → 聊天记录入库。
+`internal/mcphub/hub_test.go` 分别用 Streamable HTTP、SSE 和 stdio 三种方式连接测试 MCP 服务，验证工具过滤、重名处理、调用与停用；`internal/server/mcp_test.go` 覆盖导入、密钥遮盖、测试连接与删除接口。
+
+`internal/server/e2e_test.go` 用模拟的 OpenAI 兼容服务走完整链路：OTA → WebSocket hello → 设备 MCP 握手 → Opus 语音上行 → VAD → ASR → LLM 调用设备工具（同时检查外部 MCP 工具已提供给大模型）→ TTS → Opus 下行 → 聊天记录入库。
 
 ## 与 Python 版的差异
 

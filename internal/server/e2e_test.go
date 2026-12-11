@@ -19,6 +19,7 @@ import (
 
 	"github.com/kunker002/xiaozhi-ai-server-go/internal/audio"
 	"github.com/kunker002/xiaozhi-ai-server-go/internal/config"
+	"github.com/kunker002/xiaozhi-ai-server-go/internal/mcphub"
 	"github.com/kunker002/xiaozhi-ai-server-go/internal/session"
 	"github.com/kunker002/xiaozhi-ai-server-go/internal/store"
 )
@@ -38,14 +39,20 @@ func mockAI(t *testing.T) *httptest.Server {
 		last := req.Messages[len(req.Messages)-1]
 		if last["role"] == "user" {
 			// First round: ask the device to change its volume via MCP.
-			hasTool := false
+			hasTool, hasExternal := false, false
 			for _, tl := range req.Tools {
-				if tl["function"].(map[string]any)["name"] == "self_audio_speaker_set_volume" {
+				switch tl["function"].(map[string]any)["name"] {
+				case "self_audio_speaker_set_volume":
 					hasTool = true
+				case "get_weather":
+					hasExternal = true
 				}
 			}
 			if !hasTool {
 				t.Errorf("device MCP tool not offered to LLM (call %d)", n)
+			}
+			if !hasExternal {
+				t.Errorf("external MCP tool not offered to LLM (call %d)", n)
 			}
 			fmt.Fprint(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"self_audio_speaker_set_volume","arguments":""}}]}}]}`+"\n\n")
 			fmt.Fprint(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"volume\":50}"}}]}}]}`+"\n\n")
@@ -111,7 +118,19 @@ func TestVoiceRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	srv := New(cfg, st, session.NewManager(cfg, st, log), log, nil)
+	mcpSrv := externalMCP()
+	defer mcpSrv.Close()
+	ext := store.MCPServer{Name: "weather", Transport: "http", URL: mcpSrv.URL, Enabled: true}
+	if err := st.SaveMCPServer(&ext); err != nil {
+		t.Fatal(err)
+	}
+	hub := mcphub.New(st, log)
+	defer hub.Close()
+	hub.Reload()
+	waitMCP(t, hub, st)
+	sm := session.NewManager(cfg, st, log)
+	sm.SetMCP(hub)
+	srv := New(cfg, st, sm, log, nil)
 	hs := httptest.NewServer(srv.Handler())
 	defer hs.Close()
 

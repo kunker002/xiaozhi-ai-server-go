@@ -202,3 +202,18 @@ func (m *deviceMCP) Handle(payload json.RawMessage) {
 		}
 	}
 }
+
+// appendExternalTools adds the external MCP tools whose names do not clash
+// with built-in or device tools (those take precedence).
+func appendExternalTools(tools, external []llm.Tool) []llm.Tool {
+	taken := make(map[string]bool, len(tools))
+	for _, t := range tools {
+		taken[t.Function.Name] = true
+	}
+	for _, t := range external {
+		if !taken[t.Function.Name] {
+			tools = append(tools, t)
+		}
+	}
+	return tools
+}
