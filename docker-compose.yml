@@ -1,0 +1,10 @@
+services:
+  xiaozhi:
+    build: .
+    image: xiaozhi-ai-server-go:latest
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      # Put config.yaml in ./data; the database and firmware live there too.
+      - ./data:/app/data
