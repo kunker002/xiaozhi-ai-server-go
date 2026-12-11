@@ -336,9 +336,17 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	if err := s.store.UpdateDevice(r.PathValue("id"), req.Alias, req.AgentID); err != nil {
+	id := r.PathValue("id")
+	if err := s.store.UpdateDevice(id, req.Alias, req.AgentID); err != nil {
 		storeErr(w, err)
 		return
+	}
+	// A user's virtual device follows the user's agent: keep both in sync.
+	if uid, err := strconv.ParseInt(strings.TrimPrefix(id, store.UserDevicePrefix), 10, 64); err == nil && strings.HasPrefix(id, store.UserDevicePrefix) {
+		if u, err := s.store.GetUser(uid); err == nil && u.AgentID != req.AgentID {
+			u.AgentID, u.PasswordHash = req.AgentID, ""
+			s.store.SaveUser(u)
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

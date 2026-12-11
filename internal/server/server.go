@@ -73,7 +73,21 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("DELETE /api/messages", s.handleDeleteMessages)
 	api.HandleFunc("POST /api/test-connection", s.handleTestConnection)
 	api.HandleFunc("GET /api/test-client", s.handleTestClient)
+	api.HandleFunc("GET /api/users", s.handleListUsers)
+	api.HandleFunc("POST /api/users", s.handleSaveUser)
+	api.HandleFunc("PUT /api/users/{id}", s.handleSaveUser)
+	api.HandleFunc("DELETE /api/users/{id}", s.handleDeleteUser)
 	mux.Handle("/api/", s.requireAdmin(api))
+
+	// App user API (phone voice chat at /talk).
+	mux.HandleFunc("POST /api/user/login", s.handleUserLogin)
+	user := http.NewServeMux()
+	user.HandleFunc("GET /api/user/me", s.handleUserMe)
+	user.HandleFunc("POST /api/user/password", s.handleUserPassword)
+	user.HandleFunc("GET /api/user/voice-client", s.handleUserVoiceClient)
+	user.HandleFunc("GET /api/user/messages", s.handleUserMessages)
+	user.HandleFunc("DELETE /api/user/messages", s.handleUserClearMessages)
+	mux.Handle("/api/user/", s.requireUser(user))
 
 	// Web console (single-page app).
 	mux.HandleFunc("/", s.handleWeb)
@@ -141,7 +155,13 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("Server is running. Connect with a WebSocket client.\n"))
 		return
 	}
-	if s.cfg.Server.Auth.Enabled && !contains(s.cfg.Server.Auth.AllowedDevices, deviceID) {
+	if strings.HasPrefix(deviceID, store.UserDevicePrefix) {
+		if !s.userDeviceAllowed(r, deviceID, clientID) {
+			s.log.Warn("user device auth failed", "device", deviceID)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+	} else if s.cfg.Server.Auth.Enabled && !contains(s.cfg.Server.Auth.AllowedDevices, deviceID) {
 		token := strings.TrimSpace(strings.TrimPrefix(headerOrQuery(r, "Authorization", "authorization", "token"), "Bearer "))
 		if !s.device.VerifyDevice(token, clientID, deviceID) {
 			s.log.Warn("device auth failed", "device", deviceID)
@@ -204,6 +224,11 @@ func (s *Server) handleOTA(w http.ResponseWriter, r *http.Request) {
 	}
 	if deviceID == "" {
 		writeErr(w, http.StatusBadRequest, "missing Device-Id")
+		return
+	}
+	if strings.HasPrefix(deviceID, store.UserDevicePrefix) {
+		// Reserved for app users; their tokens come from /api/user/voice-client.
+		writeErr(w, http.StatusForbidden, "reserved Device-Id")
 		return
 	}
 	board := body.Board.Type

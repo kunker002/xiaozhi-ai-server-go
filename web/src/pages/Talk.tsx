@@ -1,0 +1,456 @@
+// Phone voice chat for app users: log in, then talk to the agent without a xiaozhi device.
+import {useCallback, useEffect, useRef, useState} from 'react';
+import {Center} from '@astryxdesign/core/Center';
+import {Card} from '@astryxdesign/core/Card';
+import {VStack} from '@astryxdesign/core/VStack';
+import {HStack} from '@astryxdesign/core/HStack';
+import {Heading} from '@astryxdesign/core/Heading';
+import {Text} from '@astryxdesign/core/Text';
+import {TextInput} from '@astryxdesign/core/TextInput';
+import {Button} from '@astryxdesign/core/Button';
+import {Banner} from '@astryxdesign/core/Banner';
+import {Badge} from '@astryxdesign/core/Badge';
+import {StatusDot} from '@astryxdesign/core/StatusDot';
+import {Layout, LayoutContent, LayoutFooter, LayoutHeader} from '@astryxdesign/core/Layout';
+import {DropdownMenu} from '@astryxdesign/core/DropdownMenu';
+import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
+import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
+import {AlertDialog} from '@astryxdesign/core/AlertDialog';
+import {EmptyState} from '@astryxdesign/core/EmptyState';
+import {useToast} from '@astryxdesign/core/Toast';
+import {
+  ChatComposer,
+  ChatMessage,
+  ChatMessageBubble,
+  ChatMessageList,
+  ChatSystemMessage,
+} from '@astryxdesign/core/Chat';
+import {errorMessage, getUserToken, setUserToken, setUserUnauthorizedHandler, userApi, type User} from '../api';
+import {VoiceClient, type VoiceEvent} from '../voice';
+
+type Line = {id: number; sender: 'user' | 'assistant' | 'system'; text: string};
+type Mode = 'ptt' | 'handsfree' | 'text';
+
+let nextId = 1;
+
+export function TalkApp() {
+  const [authed, setAuthed] = useState(() => !!getUserToken());
+  useEffect(() => setUserUnauthorizedHandler(() => setAuthed(false)), []);
+  return authed ? <TalkPage onLogout={() => setAuthed(false)} /> : <TalkLogin onLogin={() => setAuthed(true)} />;
+}
+
+function TalkLogin({onLogin}: {onLogin: () => void}) {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  const submit = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await userApi.login(username.trim(), password);
+      setUserToken(res.token);
+      onLogin();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <Center height="100dvh" padding={4}>
+      <Card width={380} maxWidth="100%" padding={6} elevation="med">
+        <VStack gap={5}>
+          <VStack gap={1}>
+            <Heading level={1}>小智语音对讲</Heading>
+            <Text color="secondary">登录后用手机直接和小智对话</Text>
+          </VStack>
+          {error && <Banner status="error" title={error} />}
+          <TextInput label="用户名" value={username} onChange={setUsername} autoComplete="username" hasAutoFocus />
+          <TextInput
+            label="密码"
+            type="password"
+            value={password}
+            onChange={setPassword}
+            onEnter={submit}
+            autoComplete="current-password"
+          />
+          <Button label="登录" variant="primary" size="lg" isLoading={loading} onClick={submit} width="100%" />
+          <Text type="supporting" color="secondary">
+            没有账号？请联系管理员在控制台「用户管理」中创建。
+          </Text>
+        </VStack>
+      </Card>
+    </Center>
+  );
+}
+
+function PasswordDialog({onClose}: {onClose: () => void}) {
+  const [oldPw, setOldPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const toast = useToast();
+
+  const save = async () => {
+    setSaving(true);
+    setError('');
+    try {
+      await userApi.changePassword(oldPw, newPw);
+      toast({body: '密码已修改'});
+      onClose();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog isOpen onOpenChange={open => !open && onClose()} purpose="form" width={420}>
+      <Layout
+        header={<DialogHeader title="修改密码" onOpenChange={() => onClose()} />}
+        content={
+          <LayoutContent>
+            <VStack gap={4}>
+              {error && <Banner status="error" title={error} />}
+              <TextInput label="原密码" type="password" value={oldPw} onChange={setOldPw} autoComplete="current-password" />
+              <TextInput
+                label="新密码"
+                type="password"
+                value={newPw}
+                onChange={setNewPw}
+                onEnter={save}
+                autoComplete="new-password"
+                description="至少 6 位"
+              />
+            </VStack>
+          </LayoutContent>
+        }
+        footer={
+          <LayoutFooter>
+            <HStack gap={2} hAlign="end">
+              <Button label="取消" onClick={onClose} />
+              <Button label="保存" variant="primary" isLoading={saving} onClick={save} />
+            </HStack>
+          </LayoutFooter>
+        }
+      />
+    </Dialog>
+  );
+}
+
+function TalkPage({onLogout}: {onLogout: () => void}) {
+  const [user, setUser] = useState<User | null>(null);
+  const [agentName, setAgentName] = useState('小智');
+  const [status, setStatus] = useState<'closed' | 'connecting' | 'connected'>('closed');
+  const [mode, setMode] = useState<Mode>('ptt');
+  const [listening, setListening] = useState(false);
+  const [holding, setHolding] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [emotion, setEmotion] = useState('');
+  const [lines, setLines] = useState<Line[]>([]);
+  const [draft, setDraft] = useState('');
+  const [error, setError] = useState('');
+  const [changingPw, setChangingPw] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const client = useRef<VoiceClient | null>(null);
+  const replying = useRef(false);
+  const connecting = useRef<Promise<void> | null>(null);
+
+  useEffect(() => {
+    const onEvent = (e: VoiceEvent) => {
+      switch (e.type) {
+        case 'status':
+          setStatus(e.status);
+          if (e.status === 'closed') {
+            setListening(false);
+            setHolding(false);
+            setSpeaking(false);
+          }
+          break;
+        case 'stt':
+          replying.current = false;
+          setLines(l => [...l, {id: nextId++, sender: 'user', text: e.text}]);
+          break;
+        case 'sentence':
+          setLines(l => {
+            const last = l[l.length - 1];
+            if (replying.current && last?.sender === 'assistant') {
+              return [...l.slice(0, -1), {...last, text: last.text + e.text}];
+            }
+            replying.current = true;
+            return [...l, {id: nextId++, sender: 'assistant', text: e.text}];
+          });
+          break;
+        case 'tts':
+          setSpeaking(e.state === 'start');
+          if (e.state === 'stop') replying.current = false;
+          break;
+        case 'emotion':
+          setEmotion(e.emoji);
+          break;
+        case 'listening':
+          setListening(e.isListening);
+          break;
+      }
+    };
+    client.current = new VoiceClient(onEvent);
+    return () => client.current?.dispose();
+  }, []);
+
+  // Profile and recent history.
+  useEffect(() => {
+    userApi
+      .me()
+      .then(r => {
+        setUser(r.user);
+        if (r.agent_name) setAgentName(r.agent_name);
+      })
+      .catch(() => {});
+    userApi
+      .messages(0, 30)
+      .then(list =>
+        setLines(
+          list
+            .filter(m => m.role === 'user' || m.role === 'assistant')
+            .map(m => ({id: nextId++, sender: m.role, text: m.content})),
+        ),
+      )
+      .catch(() => {});
+  }, []);
+
+  /** Connects on demand: the server closes idle sessions, so every action reconnects if needed. */
+  const ensureConnected = useCallback(async () => {
+    const c = client.current!;
+    if (c.isConnected) return;
+    if (!connecting.current) {
+      connecting.current = (async () => {
+        try {
+          const creds = await userApi.voiceClient();
+          await c.connect(creds.device_id, creds.client_id, creds.token);
+        } finally {
+          connecting.current = null;
+        }
+      })();
+    }
+    await connecting.current;
+  }, []);
+
+  const run = async (fn: () => Promise<void> | void) => {
+    setError('');
+    try {
+      await fn();
+    } catch (e) {
+      const msg = errorMessage(e);
+      setError(/permission|denied|NotAllowed/i.test(msg) ? '无法使用麦克风，请在浏览器设置中允许本网站访问麦克风' : msg);
+    }
+  };
+
+  const pressStart = () => {
+    setHolding(true);
+    client.current?.unlockAudio();
+    run(async () => {
+      await ensureConnected();
+      await client.current!.pressStart();
+    });
+  };
+  const pressEnd = () => {
+    setHolding(false);
+    client.current?.pressEnd();
+  };
+
+  const toggleHandsFree = () =>
+    run(async () => {
+      const c = client.current!;
+      if (listening) {
+        c.stopMic();
+        return;
+      }
+      c.unlockAudio();
+      await ensureConnected();
+      await c.startMic();
+    });
+
+  const changeMode = (m: string) => {
+    client.current?.stopMic();
+    setMode(m as Mode);
+  };
+
+  const sendText = (text: string) => {
+    const t = text.trim();
+    if (!t) return;
+    client.current?.unlockAudio();
+    setDraft('');
+    run(async () => {
+      await ensureConnected();
+      client.current!.sendText(t);
+    });
+  };
+
+  const logout = () => {
+    client.current?.dispose();
+    setUserToken(null);
+    onLogout();
+  };
+
+  const clearHistory = async () => {
+    setClearing(false);
+    await run(async () => {
+      await userApi.clearMessages();
+      setLines([]);
+    });
+  };
+
+  const connected = status === 'connected';
+  const statusText = holding
+    ? '正在听，松开发送'
+    : speaking
+      ? `${agentName}正在说话…`
+      : listening
+        ? '正在聆听，说完停顿一下即可'
+        : status === 'connecting'
+          ? '连接中…'
+          : connected
+            ? '已连接'
+            : '未连接，开始说话时自动连接';
+
+  const header = (
+    <LayoutHeader hasDivider padding={3}>
+      <HStack hAlign="between" vAlign="center" gap={2}>
+        <HStack gap={2} vAlign="center">
+          <StatusDot
+            variant={connected ? 'success' : status === 'connecting' ? 'warning' : 'neutral'}
+            label={connected ? '已连接' : '未连接'}
+            isPulsing={status === 'connecting'}
+          />
+          <VStack gap={0}>
+            <Heading level={4} accessibilityLevel={1}>
+              {emotion ? `${agentName} ${emotion}` : agentName}
+            </Heading>
+            <Text type="supporting" color="secondary">
+              {statusText}
+            </Text>
+          </VStack>
+        </HStack>
+        <DropdownMenu
+          button={{label: user?.nickname || user?.username || '我的', variant: 'ghost', size: 'sm'}}
+          presentation="adaptive"
+          alignment="end"
+          items={[
+            {label: '修改密码', onClick: () => setChangingPw(true)},
+            {label: '清空聊天记录', onClick: () => setClearing(true)},
+            {type: 'divider'},
+            {label: '退出登录', variant: 'destructive', onClick: logout},
+          ]}
+        />
+      </HStack>
+    </LayoutHeader>
+  );
+
+  const controls = (
+    <LayoutFooter hasDivider padding={3}>
+      <VStack gap={3}>
+        {error && <Banner status="error" title={error} />}
+        <SegmentedControl label="对话方式" value={mode} onChange={changeMode} layout="fill" size="sm">
+          <SegmentedControlItem value="ptt" label="按住说话" />
+          <SegmentedControlItem value="handsfree" label="免提对话" />
+          <SegmentedControlItem value="text" label="打字" />
+        </SegmentedControl>
+        {mode === 'ptt' && (
+          <Button
+            label={holding ? '松开 发送' : '按住 说话'}
+            variant={holding ? 'destructive' : 'primary'}
+            size="lg"
+            width="100%"
+            elevation="low"
+            onPointerDown={e => {
+              e.preventDefault();
+              e.currentTarget.setPointerCapture(e.pointerId);
+              pressStart();
+            }}
+            onPointerUp={pressEnd}
+            onPointerCancel={pressEnd}
+            onContextMenu={e => e.preventDefault()}
+            onKeyDown={e => {
+              if ((e.key === ' ' || e.key === 'Enter') && !e.repeat && !holding) pressStart();
+            }}
+            onKeyUp={e => {
+              if (e.key === ' ' || e.key === 'Enter') pressEnd();
+            }}
+          />
+        )}
+        {mode === 'handsfree' && (
+          <Button
+            label={listening ? '结束对话' : '开始对话'}
+            variant={listening ? 'destructive' : 'primary'}
+            size="lg"
+            width="100%"
+            elevation="low"
+            onClick={toggleHandsFree}
+          />
+        )}
+        {mode === 'text' && (
+          <ChatComposer
+            value={draft}
+            onChange={setDraft}
+            placeholder={`发消息给${agentName}…`}
+            isStopShown={speaking}
+            onStop={() => client.current?.abort()}
+            onSubmit={sendText}
+          />
+        )}
+        {mode !== 'text' && speaking && (
+          <Button label="打断" variant="ghost" size="sm" width="100%" onClick={() => client.current?.abort()} />
+        )}
+        {holding && <Badge label="录音中" variant="error" />}
+      </VStack>
+    </LayoutFooter>
+  );
+
+  return (
+    <VStack height="100dvh">
+      <Layout
+        height="fill"
+        contentWidth={720}
+        header={header}
+        footer={controls}
+        content={
+          <LayoutContent role="main" padding={3}>
+            {lines.length === 0 ? (
+              <EmptyState
+                title={`你好，我是${agentName}`}
+                description="按住下方按钮说话，松开后我就会回答你"
+                isCompact
+              />
+            ) : (
+              <ChatMessageList isStreaming={speaking}>
+                {lines.map(l =>
+                  l.sender === 'system' ? (
+                    <ChatSystemMessage key={l.id}>{l.text}</ChatSystemMessage>
+                  ) : (
+                    <ChatMessage key={l.id} sender={l.sender} name={l.sender === 'assistant' ? agentName : undefined}>
+                      <ChatMessageBubble>{l.text}</ChatMessageBubble>
+                    </ChatMessage>
+                  ),
+                )}
+              </ChatMessageList>
+            )}
+          </LayoutContent>
+        }
+      />
+      {changingPw && <PasswordDialog onClose={() => setChangingPw(false)} />}
+      <AlertDialog
+        isOpen={clearing}
+        onOpenChange={open => !open && setClearing(false)}
+        title="清空聊天记录"
+        description="清空后无法恢复，确定吗？"
+        actionLabel="清空"
+        cancelLabel="取消"
+        onAction={clearHistory}
+      />
+    </VStack>
+  );
+}

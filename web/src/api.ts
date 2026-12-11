@@ -76,7 +76,21 @@ export type TestClient = {
   websocket: string;
 }
 
+export type User = {
+  id: number;
+  username: string;
+  nickname: string;
+  agent_id: number;
+  enabled: boolean;
+  online: boolean;
+  last_login: string;
+  created_at: string;
+}
+
+export type UserInput = Partial<Pick<User, 'id' | 'username' | 'nickname' | 'agent_id' | 'enabled'>> & {password?: string};
+
 const TOKEN_KEY = 'xiaozhi.token';
+const USER_TOKEN_KEY = 'xiaozhi.user_token';
 
 export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
@@ -98,16 +112,48 @@ export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn;
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+export function getUserToken(): string | null {
+  return localStorage.getItem(USER_TOKEN_KEY);
+}
+
+export function setUserToken(token: string | null) {
+  if (token) localStorage.setItem(USER_TOKEN_KEY, token);
+  else localStorage.removeItem(USER_TOKEN_KEY);
+}
+
+let onUserUnauthorized: () => void = () => {};
+export function setUserUnauthorizedHandler(fn: () => void) {
+  onUserUnauthorized = fn;
+}
+
+function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  return send<T>(method, path, body, getToken(), () => {
+    if (path === '/api/login') return;
+    setToken(null);
+    onUnauthorized();
+  });
+}
+
+function userRequest<T>(method: string, path: string, body?: unknown): Promise<T> {
+  return send<T>(method, path, body, getUserToken(), () => {
+    if (path === '/api/user/login') return;
+    setUserToken(null);
+    onUserUnauthorized();
+  });
+}
+
+async function send<T>(
+  method: string,
+  path: string,
+  body: unknown,
+  token: string | null,
+  unauthorized: () => void,
+): Promise<T> {
   const headers: Record<string, string> = {};
-  const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const res = await fetch(path, {method, headers, body: body === undefined ? undefined : JSON.stringify(body)});
-  if (res.status === 401 && path !== '/api/login') {
-    setToken(null);
-    onUnauthorized();
-  }
+  if (res.status === 401) unauthorized();
   if (!res.ok) {
     let msg = res.statusText;
     try {
@@ -150,6 +196,22 @@ export const api = {
     request<void>('DELETE', `/api/messages?device_id=${encodeURIComponent(deviceId)}`),
   testClient: (deviceId: string) =>
     request<TestClient>('GET', `/api/test-client?device_id=${encodeURIComponent(deviceId)}`),
+  users: () => request<User[]>('GET', '/api/users'),
+  saveUser: (u: UserInput) =>
+    u.id ? request<User>('PUT', `/api/users/${u.id}`, u) : request<User>('POST', '/api/users', u),
+  deleteUser: (id: number) => request<void>('DELETE', `/api/users/${id}`),
+};
+
+/** API for app users on the phone talk page. */
+export const userApi = {
+  login: (username: string, password: string) =>
+    userRequest<{token: string; user: User}>('POST', '/api/user/login', {username, password}),
+  me: () => userRequest<{user: User; agent_name: string}>('GET', '/api/user/me'),
+  changePassword: (old_password: string, new_password: string) =>
+    userRequest<void>('POST', '/api/user/password', {old_password, new_password}),
+  voiceClient: () => userRequest<TestClient>('GET', '/api/user/voice-client'),
+  messages: (before = 0, limit = 50) => userRequest<Message[]>('GET', `/api/user/messages?before=${before}&limit=${limit}`),
+  clearMessages: () => userRequest<void>('DELETE', '/api/user/messages'),
 };
 
 export function formatTime(iso: string): string {
