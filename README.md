@@ -1,0 +1,100 @@
+# xiaozhi-ai-server-go
+
+用 Go 编写的 [小智 AI（xiaozhi-esp32）](https://github.com/78/xiaozhi-esp32) 后端服务，参考 [xinnan-tech/xiaozhi-esp32-server](https://github.com/xinnan-tech/xiaozhi-esp32-server) 的协议与功能实现，管理控制台使用 Meta 开源的 [Astryx](https://github.com/meta/astryx) 设计系统构建，并直接打包进 Go 二进制。
+
+- 单个二进制：设备 WebSocket、OTA 接口、管理 API 与 Web 控制台都在同一个端口
+- 兼容官方固件：WebSocket 协议（hello / listen / abort / mcp / tts / stt / llm 表情）、二进制协议 v1/v2/v3、OTA 接口与设备 Token 格式
+- 语音管线：Opus 解码 → VAD 断句 → 语音识别 → 大模型流式输出 → 按句合成 → Opus 编码实时下发
+- 设备 MCP：自动握手并读取设备工具（音量、亮度、拍照等），交给大模型以 function calling 调用
+- 模型接入：ASR / LLM / TTS 全部使用 OpenAI 兼容接口，可对接 DeepSeek、通义千问、智谱、豆包、Ollama、硅基流动（SenseVoice / CosyVoice2）、OpenAI 等
+- 控制台：概览、智能体（角色与模型组合）、模型配置（含连通性测试）、设备管理（绑定智能体）、聊天记录、浏览器在线语音测试
+
+## 快速开始
+
+### Docker
+
+```bash
+mkdir -p data && cp config.example.yaml data/config.yaml   # 按需填写 api_key、修改管理员密码
+docker compose up -d --build
+```
+
+打开 `http://<服务器IP>:8000/`，用 `config.yaml` 中的管理员账号登录（默认 `admin` / `admin123`，请务必修改）。
+
+### 本地编译
+
+依赖 Go 1.26+、Node.js 20+ 和 libopus（Debian/Ubuntu：`apt install libopus-dev`，macOS：`brew install opus`）。
+
+```bash
+cp config.example.yaml config.yaml
+make web      # 构建控制台到 web/dist（会被嵌入二进制）
+make build    # 输出 bin/xiaozhi-server
+./bin/xiaozhi-server -config config.yaml
+```
+
+开发控制台时运行 `make dev-web`，Vite 会把 `/api` 与 `/xiaozhi` 代理到本地 8000 端口。
+
+## 设备接入
+
+在固件的 OTA 地址中填写 `http://<服务器IP>:8000/xiaozhi/ota/`。设备启动时请求 OTA，服务端返回 WebSocket 地址 `ws://<服务器IP>:8000/xiaozhi/v1/`（也可在 `server.websocket_url` 中固定，例如经过反向代理的 `wss://` 地址）。
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET/POST /xiaozhi/ota/` | OTA：下发服务器时间、WebSocket 地址/Token、固件更新 |
+| `GET /xiaozhi/ota/download/{file}` | 固件下载（把 `<板型>_<版本>.bin` 放进 `server.firmware_dir`） |
+| `WS /xiaozhi/v1/` | 设备会话，Header 或 Query 携带 `Device-Id`、`Client-Id`、`Authorization`、`Protocol-Version` |
+| `/api/*` | 管理 API（需登录） |
+| `/` | 管理控制台 |
+
+开启 `server.auth.enabled` 后，设备必须携带 OTA 下发的 Token（HMAC-SHA256，与 Python 版格式一致）；`allowed_devices` 中的设备可免 Token。
+
+## 配置说明
+
+`config.yaml` 只放静态配置（端口、管理员、VAD 参数、唤醒词等）。智能体、模型和设备绑定保存在 SQLite 中，在控制台修改后对新连接立即生效。`seed` 段只在数据库为空时写入一次，用来在首次启动时预置模型与默认智能体。
+
+模型配置字段：
+
+| 类型 | 字段 |
+| --- | --- |
+| 大语言模型 | `base_url`、`api_key`、`model`、`temperature`、`max_tokens` |
+| 语音识别 | `base_url`、`api_key`、`model`、`language`（调用 `/audio/transcriptions`） |
+| 语音合成 | `base_url`、`api_key`、`model`、`voice`、`response_format`（`pcm` 流式或 `wav`）、`sample_rate`、`speed`（调用 `/audio/speech`） |
+
+## 会话流程
+
+1. 设备发送 `hello`（可声明 `features.mcp`），服务端回复 `hello` 与下行音频参数（默认 opus 24kHz / 60ms）
+2. 设备 `listen start`（auto / manual / realtime）后上传 Opus 音频；auto 模式由服务端 VAD 判断一句话结束，manual 模式在 `listen stop` 时识别
+3. 识别结果以 `stt` 下发，随后 `tts start` → 每句 `sentence_start`（带文本）+ Opus 音频帧 → `tts stop`
+4. 大模型可调用内置工具（`get_current_time`、`end_conversation`）和设备 MCP 工具，最多 `chat.max_tool_rounds` 轮
+5. `listen detect` 携带文本时：唤醒词直接回复问候语，其他文本直接进入对话；`abort` 立即打断播报
+6. 说出退出词或空闲超过 `chat.idle_timeout_seconds` 秒后断开
+
+控制台的「在线测试」以 `audio_params.format = "pcm"` 连接同一个 WebSocket 接口，浏览器直接收发 PCM，无需 Opus。
+
+## 目录结构
+
+```
+cmd/xiaozhi-server      入口
+internal/config         配置加载
+internal/store          SQLite 存储（模型、智能体、设备、聊天记录）
+internal/auth           设备 Token 与控制台登录 Token
+internal/audio          PCM / WAV / Opus / 二进制协议
+internal/vad            能量 VAD
+internal/providers      asr / llm / tts（OpenAI 兼容）
+internal/session        设备会话：协议处理、对话管线、设备 MCP
+internal/server         HTTP 路由、OTA、管理 API
+web/                    Astryx + React 控制台（构建产物嵌入二进制）
+```
+
+## 测试
+
+```bash
+make test
+```
+
+`internal/server/e2e_test.go` 用模拟的 OpenAI 兼容服务走完整链路：OTA → WebSocket hello → 设备 MCP 握手 → Opus 语音上行 → VAD → ASR → LLM 调用设备工具 → TTS → Opus 下行 → 聊天记录入库。
+
+## 与 Python 版的差异
+
+- 目前只内置 OpenAI 兼容的 ASR / LLM / TTS，未包含各厂商私有协议（如火山双流式 TTS、阿里云实时 ASR）、Edge TTS、本地 FunASR 模型；可在 `internal/providers` 中按接口扩展
+- VAD 使用轻量的能量检测，而不是 Silero 模型；嘈杂环境可调高 `vad.threshold`
+- 暂未实现 MQTT 网关、视觉（拍照识图）接口、声纹识别和意图识别插件

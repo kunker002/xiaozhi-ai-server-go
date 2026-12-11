@@ -1,0 +1,78 @@
+import {useEffect, useState} from 'react';
+import {Navigate, Route, Routes, useLocation} from 'react-router-dom';
+import {AppShell} from '@astryxdesign/core/AppShell';
+import {SideNav, SideNavHeading, SideNavItem, SideNavSection} from '@astryxdesign/core/SideNav';
+import {Button} from '@astryxdesign/core/Button';
+import {getToken, setToken, setUnauthorizedHandler} from './api';
+import {LoginPage} from './pages/Login';
+import {DashboardPage} from './pages/Dashboard';
+import {AgentsPage} from './pages/Agents';
+import {ModelsPage} from './pages/Models';
+import {DevicesPage} from './pages/Devices';
+import {HistoryPage} from './pages/History';
+import {PlaygroundPage} from './pages/Playground';
+
+const NAV = [
+  {href: '/', label: '概览', icon: 'info'},
+  {href: '/agents', label: '智能体', icon: 'wrench'},
+  {href: '/models', label: '模型配置', icon: 'viewColumns'},
+  {href: '/devices', label: '设备管理', icon: 'menu'},
+  {href: '/history', label: '聊天记录', icon: 'clock'},
+  {href: '/playground', label: '在线测试', icon: 'microphone'},
+] as const;
+
+export function App() {
+  const [authed, setAuthed] = useState(() => !!getToken());
+  const location = useLocation();
+
+  useEffect(() => setUnauthorizedHandler(() => setAuthed(false)), []);
+
+  if (!authed) {
+    return <LoginPage onLogin={() => setAuthed(true)} />;
+  }
+
+  const isSelected = (href: string) =>
+    href === '/' ? location.pathname === '/' : location.pathname.startsWith(href);
+
+  const sideNav = (
+    <SideNav
+      header={<SideNavHeading heading="小智 AI" subheading="Go 服务控制台" headingHref="/" />}
+      footer={
+        <Button
+          label="退出登录"
+          variant="ghost"
+          width="100%"
+          onClick={() => {
+            setToken(null);
+            setAuthed(false);
+          }}
+        />
+      }>
+      <SideNavSection title="管理" isHeaderHidden>
+        {NAV.map(item => (
+          <SideNavItem
+            key={item.href}
+            label={item.label}
+            href={item.href}
+            icon={item.icon}
+            isSelected={isSelected(item.href)}
+          />
+        ))}
+      </SideNavSection>
+    </SideNav>
+  );
+
+  return (
+    <AppShell sideNav={sideNav}>
+      <Routes>
+        <Route path="/" element={<DashboardPage />} />
+        <Route path="/agents" element={<AgentsPage />} />
+        <Route path="/models" element={<ModelsPage />} />
+        <Route path="/devices" element={<DevicesPage />} />
+        <Route path="/history" element={<HistoryPage />} />
+        <Route path="/playground" element={<PlaygroundPage />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </AppShell>
+  );
+}

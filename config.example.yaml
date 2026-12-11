@@ -1,0 +1,80 @@
+# xiaozhi-ai-server-go 配置文件
+# 复制为 config.yaml 后修改。智能体、模型、设备绑定等运行时配置在管理控制台中修改，
+# 下面 seed 部分只在数据库为空（首次启动）时写入一次。
+
+server:
+  addr: ":8000"
+  # 下发给设备的 WebSocket 地址。留空时根据 OTA 请求的 Host 自动生成，
+  # 例如 ws://192.168.1.10:8000/xiaozhi/v1/
+  websocket_url: ""
+  timezone_offset: 8
+  # 固件目录：放入 <板型>_<版本>.bin（例如 bread-compact-wifi_1.7.0.bin）即可通过 OTA 升级
+  firmware_dir: data/firmware
+  auth:
+    # 开启后设备需携带 OTA 下发的 token 才能连接
+    enabled: false
+    secret: ""
+    expire_seconds: 2592000
+    allowed_devices: []
+
+admin:
+  username: admin
+  password: admin123   # 请务必修改
+  secret: ""           # 留空则由密码派生
+
+database:
+  path: data/xiaozhi.db
+
+audio:
+  # 下行 opus 采样率与帧长，需与固件兼容（官方固件支持 16000/24000）
+  output_sample_rate: 24000
+  frame_duration: 60
+
+vad:
+  threshold: 600       # 能量阈值（RMS，0-32767），环境嘈杂时调高
+  min_silence_ms: 800  # 说话后静音多久判定一句话结束
+  min_speech_ms: 200
+
+chat:
+  wakeup_words: ["你好小智", "嘿你好呀", "你好小志", "小爱同学"]
+  greeting: "我在呢，请说。"
+  exit_words: ["再见", "拜拜", "退出"]
+  idle_timeout_seconds: 120
+  max_tool_rounds: 5
+
+seed:
+  providers:
+    # 所有模型均使用 OpenAI 兼容接口，可对接 OpenAI、DeepSeek、通义千问、智谱、豆包、硅基流动、Ollama 等
+    - kind: llm
+      name: DeepSeek
+      type: openai
+      config:
+        base_url: https://api.deepseek.com/v1
+        api_key: ""
+        model: deepseek-chat
+    - kind: asr
+      name: 硅基流动 SenseVoice
+      type: openai
+      config:
+        base_url: https://api.siliconflow.cn/v1
+        api_key: ""
+        model: FunAudioLLM/SenseVoiceSmall
+    - kind: tts
+      name: 硅基流动 CosyVoice2
+      type: openai
+      config:
+        base_url: https://api.siliconflow.cn/v1
+        api_key: ""
+        model: FunAudioLLM/CosyVoice2-0.5B
+        voice: FunAudioLLM/CosyVoice2-0.5B:anna
+        response_format: pcm
+        sample_rate: 24000
+  agent:
+    name: 小智
+    llm: DeepSeek
+    asr: 硅基流动 SenseVoice
+    tts: 硅基流动 CosyVoice2
+    voice: ""
+    system_prompt: |
+      你是小智，一个来自中国台湾的 00 后女生，说话机车，声音好听，习惯简短表达，爱用网络梗。
+      请用口语化、简短的方式回答问题，每次回答不超过三句话。
