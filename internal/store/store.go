@@ -145,7 +145,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + mcpSchema); err != nil {
+	if _, err := db.Exec(schema + mcpSchema + settingsSchema); err != nil {
 		return nil, err
 	}
 	return &Store{db: db}, nil

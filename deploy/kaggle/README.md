@@ -19,6 +19,24 @@
 
 另有 `GET /v1/voices`（列出音色）和 `GET /health`。
 
+## 在管理平台一键启动（推荐）
+
+管理控制台的「Kaggle 语音」页面可以代替下面的手动步骤：
+
+1. 准备 Kaggle 账号（已验证手机号）和 ngrok 账号。
+2. 在 Kaggle → Settings → API 点 **Create New Token**，得到 API Key（新版是 `KGAT_` 开头的令牌，旧版 kaggle.json 里的 key 也可以）。
+3. 在控制台填写 Kaggle 用户名、API Key、ngrok Authtoken（可选填 ngrok 固定域名），选好语音识别和语音合成引擎，点「测试 Kaggle 连接」确认能看到本周 GPU 额度，然后保存。
+4. 点「启动」。服务端会通过 Kaggle API 把 notebook 以**私有**方式上传并用 GPU T4 x2 运行，从运行日志里读到 ngrok 地址，确认 `/health` 可访问后自动创建或更新「Kaggle 语音识别」「Kaggle 语音合成」两个模型配置；勾选了对应开关时，还会把默认智能体切换过去。
+5. 点「停止」会让 notebook 退出并释放 GPU；运行到设定的小时数也会自动停止。
+
+说明：
+
+- Kaggle 的 Secrets 不能通过 API 设置，所以平台推送的 notebook 里会带上 ngrok Authtoken 和平台自动生成的服务密钥（notebook 始终为私有，只有你自己能看到）。不要在 Kaggle 上把这个 notebook 改成公开；如果担心泄露，可以随时在 ngrok 后台重置 Authtoken。
+- Kaggle API Key、ngrok Authtoken 保存在服务端数据库里，控制台只显示掩码。
+- 服务还没启动完成（还没拿到 ngrok 地址）时无法远程停止，需要到 Kaggle 页面点 Cancel run。
+
+下面是不经过管理平台、手动在 Kaggle 网页上运行的方法。
+
 ## 1. 准备
 
 1. **Kaggle 账号**：在 Settings 里验证手机号，否则 notebook 不能联网、也不能用 GPU。

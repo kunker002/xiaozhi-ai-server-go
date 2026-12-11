@@ -195,6 +195,48 @@ async function send<T>(
   return res.json();
 }
 
+export type KaggleSettings = {
+  username: string;
+  api_key: string;
+  ngrok_token: string;
+  ngrok_domain: string;
+  kernel_slug: string;
+  asr_engine: string;
+  asr_model: string;
+  tts_engine: string;
+  tts_model: string;
+  model_dtype: string;
+  max_hours: number;
+  apply_to_default_agent: boolean;
+  service_key?: string;
+  asr_provider_id?: number;
+  tts_provider_id?: number;
+}
+
+export type KagglePhase = 'idle' | 'pushing' | 'queued' | 'starting' | 'running' | 'stopping' | 'stopped' | 'error';
+
+export type KaggleState = {
+  phase: KagglePhase;
+  message?: string;
+  kernel_url?: string;
+  version?: number;
+  public_url?: string;
+  started_at?: string;
+  ready_at?: string;
+  updated_at?: string;
+  kaggle_status?: string;
+}
+
+export type KaggleQuota = {used_hours: number; total_hours: number; refresh_time?: string}
+
+export type KaggleView = {
+  settings: KaggleSettings;
+  state: KaggleState;
+  logs: string[] | null;
+  quota?: KaggleQuota;
+  quota_error?: string;
+}
+
 export const api = {
   login: (username: string, password: string) =>
     request<{token: string; username: string}>('POST', '/api/login', {username, password}),
@@ -229,6 +271,12 @@ export const api = {
   reconnectMCPServer: (id: number) => request<void>('POST', `/api/mcp-servers/${id}/reconnect`),
   testMCPServer: (m: Partial<MCPServer>) =>
     request<{ok: boolean; tools?: MCPToolInfo[]; error?: string; took_ms: number}>('POST', '/api/mcp-servers/test', m),
+  kaggle: () => request<KaggleView>('GET', '/api/kaggle'),
+  saveKaggle: (s: KaggleSettings) => request<KaggleSettings>('PUT', '/api/kaggle', s),
+  testKaggle: (s: KaggleSettings) =>
+    request<{ok: boolean; error?: string; quota?: KaggleQuota}>('POST', '/api/kaggle/test', s),
+  startKaggle: () => request<KaggleState>('POST', '/api/kaggle/start'),
+  stopKaggle: () => request<KaggleState>('POST', '/api/kaggle/stop'),
   importMCPServers: (config: unknown) => request<{imported: number}>('POST', '/api/mcp-servers/import', config),
   testClient: (deviceId: string) =>
     request<TestClient>('GET', `/api/test-client?device_id=${encodeURIComponent(deviceId)}`),
