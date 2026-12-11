@@ -169,6 +169,17 @@ export function KagglePage() {
     }
   };
 
+  const reset = async () => {
+    try {
+      await api.resetKaggle();
+      toast({body: '已重置，可以重新启动'});
+    } catch (e) {
+      toast({body: errorMessage(e), type: 'error'});
+    } finally {
+      load(false);
+    }
+  };
+
   const st = view?.state;
   const quota = view?.quota;
   const logs = view?.logs ?? [];
@@ -184,6 +195,14 @@ export function KagglePage() {
               label="在 Kaggle 上停止"
               variant="ghost"
               onClick={() => window.open(st.kernel_url, '_blank', 'noopener')}
+            />
+          )}
+          {phase !== 'idle' && (
+            <Button
+              label="重置状态"
+              variant="ghost"
+              tooltip="清除平台上记录的运行状态（例如 notebook 已在 Kaggle 上删除或停止）。不会停止 Kaggle 上的运行。"
+              onClick={reset}
             />
           )}
           {active ? (

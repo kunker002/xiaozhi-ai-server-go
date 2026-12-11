@@ -278,6 +278,7 @@ export const api = {
     request<{ok: boolean; error?: string; quota?: KaggleQuota}>('POST', '/api/kaggle/test', s),
   startKaggle: () => request<KaggleState>('POST', '/api/kaggle/start'),
   stopKaggle: () => request<KaggleState>('POST', '/api/kaggle/stop'),
+  resetKaggle: () => request<KaggleState>('POST', '/api/kaggle/reset'),
   importMCPServers: (config: unknown) => request<{imported: number}>('POST', '/api/mcp-servers/import', config),
   testClient: (deviceId: string) =>
     request<TestClient>('GET', `/api/test-client?device_id=${encodeURIComponent(deviceId)}`),

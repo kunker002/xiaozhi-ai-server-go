@@ -67,6 +67,12 @@ func TestKaggleService(t *testing.T) {
 	kmux.HandleFunc("POST /v1/kernels.KernelsApiService/GetKernelSessionStatus", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
+		if status == "DENIED" { // what Kaggle answers once the notebook is deleted
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			w.Write([]byte(`{"error":{"code":403,"message":"Permission 'kernels.get' was denied","status":"PERMISSION_DENIED"}}`))
+			return
+		}
 		fmt.Fprintf(w, `{"status":%q}`, status)
 	})
 	kmux.HandleFunc("POST /v1/kernels.KernelsApiService/GetAcceleratorQuotaStatistics", func(w http.ResponseWriter, r *http.Request) {
@@ -300,4 +306,27 @@ func TestKaggleService(t *testing.T) {
 		t.Fatal("shutdown not sent while starting")
 	}
 	mu.Unlock()
+
+	// The notebook is deleted on Kaggle while running: the status poll gets 403 and the
+	// console stops following it instead of retrying forever.
+	if code := call("POST", "/api/kaggle/start", tok, nil, nil); code != 200 {
+		t.Fatalf("start again: %d", code)
+	}
+	mu.Lock()
+	status = "DENIED"
+	mu.Unlock()
+	waitPhase(phaseStopped)
+	if !strings.Contains(v.State.Message, "找不到") {
+		t.Fatalf("deleted notebook message: %q", v.State.Message)
+	}
+
+	// Reset clears the recorded session.
+	if code := call("POST", "/api/kaggle/reset", tok, nil, nil); code != 200 {
+		t.Fatalf("reset: %d", code)
+	}
+	v = view{}
+	call("GET", "/api/kaggle", tok, nil, &v)
+	if v.State.Phase != phaseIdle || v.State.PublicURL != "" || len(v.Logs) != 0 {
+		t.Fatalf("after reset: %+v logs=%v", v.State, v.Logs)
+	}
 }
