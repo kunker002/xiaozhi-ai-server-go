@@ -33,7 +33,8 @@
 
 - Kaggle 的 Secrets 不能通过 API 设置，所以平台推送的 notebook 里会带上 ngrok Authtoken 和平台自动生成的服务密钥（notebook 始终为私有，只有你自己能看到）。不要在 Kaggle 上把这个 notebook 改成公开；如果担心泄露，可以随时在 ngrok 后台重置 Authtoken。
 - Kaggle API Key、ngrok Authtoken 保存在服务端数据库里，控制台只显示掩码。
-- 服务还没启动完成（还没拿到 ngrok 地址）时无法远程停止，需要到 Kaggle 页面点 Cancel run。
+- notebook 一开始运行就会先连上 ngrok，之后在安装依赖、加载模型期间也可以点「停止」。还在排队等 GPU、或刚开始运行不到 1 分钟时，平台没法远程停止，请点「在 Kaggle 上停止」到 Kaggle 页面点 Cancel run。
+- 填写 ngrok 固定域名后，平台不依赖读取 Kaggle 日志就能知道服务地址，更稳。
 
 下面是不经过管理平台、手动在 Kaggle 网页上运行的方法。
 

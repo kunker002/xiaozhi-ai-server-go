@@ -179,6 +179,13 @@ export function KagglePage() {
       description="用 Kaggle 每周免费的 GPU 额度运行开源语音识别和语音合成模型，通过 ngrok 接入本服务"
       actions={
         <>
+          {active && st?.kernel_url && (
+            <Button
+              label="在 Kaggle 上停止"
+              variant="ghost"
+              onClick={() => window.open(st.kernel_url, '_blank', 'noopener')}
+            />
+          )}
           {active ? (
             <Button label="停止" isLoading={busy === 'stop'} onClick={stop} isDisabled={phase === 'stopping'} />
           ) : (
@@ -196,6 +203,7 @@ export function KagglePage() {
                 <Text weight="medium">{PHASE[phase].label}</Text>
               </HStack>
             </HStack>
+            {st?.log_error && <Banner status="warning" title={st.log_error} />}
             {st?.message && (
               <Banner status={phase === 'error' ? 'error' : phase === 'running' ? 'success' : 'info'} title={st.message} />
             )}
@@ -232,7 +240,7 @@ export function KagglePage() {
               {view?.quota_error && <Text type="supporting" color="secondary">{view.quota_error}</Text>}
             </VStack>
             <Text type="supporting" color="secondary">
-              启动成功后会自动创建或更新「Kaggle 语音识别」「Kaggle 语音合成」两个模型配置。停止后 GPU 立即释放；运行到设定时长也会自动停止。
+              启动成功后会自动创建或更新「Kaggle 语音识别」「Kaggle 语音合成」两个模型配置。notebook 连上 ngrok 后（启动约 1 分钟内）即可随时点「停止」释放 GPU；还在排队时请点「在 Kaggle 上停止」，在 Kaggle 页面点 Cancel run。填写 ngrok 固定域名可以更早拿到服务地址。
             </Text>
           </VStack>
         </Card>
