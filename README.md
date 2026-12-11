@@ -59,6 +59,8 @@ make build    # 输出 bin/xiaozhi-server
 | 语音识别 | `base_url`、`api_key`、`model`、`language`（调用 `/audio/transcriptions`） |
 | 语音合成 | `base_url`、`api_key`、`model`、`voice`、`response_format`（`pcm` 流式或 `wav`）、`sample_rate`、`speed`（调用 `/audio/speech`） |
 
+想用免费 GPU 自己跑开源的 SenseVoice 和 CosyVoice，可以参考 [deploy/kaggle](deploy/kaggle/README.md)：在 Kaggle notebook 里启动 OpenAI 兼容的语音服务，通过 ngrok 暴露给本服务。
+
 ## 会话流程
 
 1. 设备发送 `hello`（可声明 `features.mcp`），服务端回复 `hello` 与下行音频参数（默认 opus 24kHz / 60ms）
