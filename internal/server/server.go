@@ -89,6 +89,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/kaggle/test", s.handleTestKaggle)
 	api.HandleFunc("POST /api/kaggle/start", s.handleStartKaggle)
 	api.HandleFunc("POST /api/kaggle/stop", s.handleStopKaggle)
+	api.HandleFunc("POST /api/kaggle/reset", s.handleResetKaggle)
 	api.HandleFunc("GET /api/users", s.handleListUsers)
 	api.HandleFunc("POST /api/users", s.handleSaveUser)
 	api.HandleFunc("PUT /api/users/{id}", s.handleSaveUser)

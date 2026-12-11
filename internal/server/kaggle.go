@@ -117,6 +117,23 @@ func (m *kaggleManager) snapshot() (kaggleState, []string) {
 	return m.state, append([]string(nil), m.logs...)
 }
 
+// updateFor is update for a monitor goroutine: it does nothing once a newer start or a
+// reset has replaced that monitor.
+func (m *kaggleManager) updateFor(gen int, fn func(*kaggleState)) {
+	m.mu.Lock()
+	if m.gen != gen {
+		m.mu.Unlock()
+		return
+	}
+	fn(&m.state)
+	m.state.UpdatedAt = time.Now()
+	st := m.state
+	m.mu.Unlock()
+	if err := m.srv.store.SetSetting(kaggleStateKey, st); err != nil {
+		m.srv.log.Warn("save kaggle state", "err", err)
+	}
+}
+
 // update changes the state under the lock and persists it.
 func (m *kaggleManager) update(fn func(*kaggleState)) {
 	m.mu.Lock()
@@ -127,15 +144,6 @@ func (m *kaggleManager) update(fn func(*kaggleState)) {
 	if err := m.srv.store.SetSetting(kaggleStateKey, st); err != nil {
 		m.srv.log.Warn("save kaggle state", "err", err)
 	}
-}
-
-func (m *kaggleManager) addLog(line string) {
-	m.mu.Lock()
-	m.logs = append(m.logs, line)
-	if len(m.logs) > kaggleLogLines {
-		m.logs = m.logs[len(m.logs)-kaggleLogLines:]
-	}
-	m.mu.Unlock()
 }
 
 func randomKey() string {
@@ -270,14 +278,14 @@ func (m *kaggleManager) startMonitor() {
 	gen := m.gen
 	m.mu.Unlock()
 	go m.monitor(ctx, gen)
-	go m.followLogs(ctx)
+	go m.followLogs(ctx, gen)
 }
 
 // monitor polls the Kaggle session status and the public URL until the session ends.
 func (m *kaggleManager) monitor(ctx context.Context, gen int) {
 	failures := 0
 	for {
-		if !m.check(ctx, &failures) {
+		if !m.check(ctx, gen, &failures) {
 			if ctx.Err() != nil {
 				return // replaced by a newer monitor
 			}
@@ -287,7 +295,7 @@ func (m *kaggleManager) monitor(ctx context.Context, gen int) {
 				m.cancel = nil
 			}
 			m.mu.Unlock()
-			m.finalLogs()
+			m.finalLogs(gen)
 			return
 		}
 		select {
@@ -299,7 +307,7 @@ func (m *kaggleManager) monitor(ctx context.Context, gen int) {
 }
 
 // check runs one poll; it returns false once the session has ended.
-func (m *kaggleManager) check(ctx context.Context, failures *int) bool {
+func (m *kaggleManager) check(ctx context.Context, gen int, failures *int) bool {
 	s, err := m.settings()
 	if err != nil {
 		return true
@@ -311,49 +319,73 @@ func (m *kaggleManager) check(ctx context.Context, failures *int) bool {
 		if ctx.Err() != nil {
 			return false
 		}
+		var ae *kaggle.APIError
+		if errors.As(err, &ae) && (ae.Status == http.StatusForbidden || ae.Status == http.StatusNotFound) {
+			// the notebook was deleted, renamed, or the key changed: nothing left to follow
+			m.updateFor(gen, func(st *kaggleState) {
+				st.Phase, st.LogError = phaseStopped, ""
+				st.Message = "Kaggle 上找不到这个 notebook 或没有访问权限（可能已被删除），已停止跟踪"
+			})
+			return false
+		}
 		*failures++
-		m.update(func(st *kaggleState) { st.Message = "查询 Kaggle 状态失败：" + err.Error() })
-		return *failures < 40 // give up after ~10 minutes of errors
+		if *failures >= 40 { // give up after ~10 minutes of errors
+			m.updateFor(gen, func(st *kaggleState) {
+				st.Phase, st.Message = phaseError, "多次查询 Kaggle 状态失败，已停止跟踪："+err.Error()
+			})
+			return false
+		}
+		m.updateFor(gen, func(st *kaggleState) { st.Message = "查询 Kaggle 状态失败：" + err.Error() })
+		return true
 	}
 	*failures = 0
 	st, _ := m.snapshot()
 	switch ks.Status {
 	case kaggle.StatusQueued, kaggle.StatusNewScript:
 		if st.Phase != phaseStopping {
-			m.update(func(st *kaggleState) {
-				st.Phase, st.KaggleStat, st.Message = phaseQueued, ks.Status, "排队中，等待 Kaggle 分配 GPU"
+			m.updateFor(gen, func(st *kaggleState) {
+				if st.Phase != phaseStopping {
+					st.Phase, st.KaggleStat, st.Message = phaseQueued, ks.Status, "排队中，等待 Kaggle 分配 GPU"
+				}
 			})
 		}
 	case kaggle.StatusRunning, kaggle.StatusCancelRequested:
-		m.update(func(st *kaggleState) { st.KaggleStat = ks.Status })
+		m.updateFor(gen, func(st *kaggleState) { st.KaggleStat = ks.Status })
 		if st.Phase == phaseStopping {
 			return true
 		}
 		if st.PublicURL == "" {
-			m.update(func(st *kaggleState) {
-				st.Phase, st.Message = phaseStarting, "运行中：正在安装依赖、下载并加载模型（首次约 5 到 15 分钟）"
+			m.updateFor(gen, func(st *kaggleState) {
+				if st.Phase != phaseStopping {
+					st.Phase, st.Message = phaseStarting, "运行中：正在安装依赖、下载并加载模型（首次约 5 到 15 分钟）"
+				}
 			})
 			return true
 		}
 		if err := m.checkHealth(ctx, st.PublicURL); err != nil {
 			if st.Phase == phaseRunning {
-				m.update(func(st *kaggleState) { st.Message = "服务暂时无法访问：" + err.Error() })
+				m.updateFor(gen, func(st *kaggleState) { st.Message = "服务暂时无法访问：" + err.Error() })
 			} else {
-				m.update(func(st *kaggleState) {
-					st.Phase, st.Message = phaseStarting, "运行中：正在安装依赖、下载并加载模型（首次约 5 到 15 分钟），可以随时停止"
+				m.updateFor(gen, func(st *kaggleState) {
+					if st.Phase != phaseStopping {
+						st.Phase, st.Message = phaseStarting, "运行中：正在安装依赖、下载并加载模型（首次约 5 到 15 分钟），可以随时停止"
+					}
 				})
 			}
 			return true
 		}
 		if st.Phase != phaseRunning {
-			m.update(func(st *kaggleState) {
-				st.Phase, st.ReadyAt, st.Message = phaseRunning, time.Now(), "运行中"
-			})
+			msg := "运行中"
 			if err := m.applyProviders(st.PublicURL); err != nil {
-				m.update(func(st *kaggleState) { st.Message = "服务已启动，但更新模型配置失败：" + err.Error() })
+				msg = "服务已启动，但更新模型配置失败：" + err.Error()
 			}
+			m.updateFor(gen, func(st *kaggleState) {
+				if st.Phase != phaseStopping {
+					st.Phase, st.ReadyAt, st.Message = phaseRunning, time.Now(), msg
+				}
+			})
 		} else if st.Message != "运行中" {
-			m.update(func(st *kaggleState) { st.Message = "运行中" })
+			m.updateFor(gen, func(st *kaggleState) { st.Message = "运行中" })
 		}
 	default: // COMPLETE, ERROR, CANCEL_ACKNOWLEDGED
 		msg := "已停止"
@@ -365,7 +397,12 @@ func (m *kaggleManager) check(ctx context.Context, failures *int) bool {
 			}
 			msg += "，详情见日志"
 		}
-		m.update(func(st *kaggleState) { st.Phase, st.KaggleStat, st.Message = phase, ks.Status, msg })
+		m.updateFor(gen, func(st *kaggleState) {
+			if st.Phase == phaseStopping { // an aborted run after our stop request is a stop
+				phase, msg = phaseStopped, "已停止"
+			}
+			st.Phase, st.KaggleStat, st.Message = phase, ks.Status, msg
+		})
 		return false
 	}
 	return true
@@ -392,7 +429,7 @@ func (m *kaggleManager) checkHealth(ctx context.Context, publicURL string) error
 }
 
 // finalLogs reads the stored log of a finished session once.
-func (m *kaggleManager) finalLogs() {
+func (m *kaggleManager) finalLogs(gen int) {
 	s, err := m.settings()
 	if err != nil {
 		return
@@ -407,12 +444,14 @@ func (m *kaggleManager) finalLogs() {
 		lines = lines[len(lines)-kaggleLogLines:]
 	}
 	m.mu.Lock()
-	m.logs = lines
+	if m.gen == gen {
+		m.logs = lines
+	}
 	m.mu.Unlock()
 }
 
 // followLogs reads the notebook log, keeping the tail and picking up the public URL.
-func (m *kaggleManager) followLogs(ctx context.Context) {
+func (m *kaggleManager) followLogs(ctx context.Context, gen int) {
 	backoff := 10 * time.Second
 	for ctx.Err() == nil {
 		s, err := m.settings()
@@ -422,29 +461,40 @@ func (m *kaggleManager) followLogs(ctx context.Context) {
 				lines = append(lines, line)
 				if mm := kaggle.PublicURLRe.FindStringSubmatch(line); mm != nil {
 					url := mm[1]
-					m.update(func(st *kaggleState) {
+					m.updateFor(gen, func(st *kaggleState) {
 						if st.PublicURL != url {
 							st.PublicURL = url
 						}
 					})
 				}
 				m.mu.Lock()
-				// a reconnect replays the log from the start: rebuild the tail from this stream
-				if len(lines) == 1 {
-					m.logs = nil
+				if m.gen == gen {
+					// a reconnect replays the log from the start: rebuild the tail from this stream
+					if len(lines) == 1 {
+						m.logs = nil
+					}
+					m.logs = append(m.logs, line)
+					if len(m.logs) > kaggleLogLines {
+						m.logs = m.logs[len(m.logs)-kaggleLogLines:]
+					}
 				}
 				m.mu.Unlock()
-				m.addLog(line)
 			})
 		}
 		if ctx.Err() != nil {
 			return
 		}
 		logErr := ""
-		if err != nil {
+		var ae *kaggle.APIError
+		switch {
+		case err == nil:
+		case errors.As(err, &ae) && ae.Status < 500:
+			// 400 "live logs are not available" while queued or just finished, 403/404 for a
+			// deleted notebook: the status poll reports those, so stay quiet here
+		default:
 			logErr = "读取 Kaggle 日志失败：" + err.Error()
 		}
-		m.update(func(st *kaggleState) { st.LogError = logErr })
+		m.updateFor(gen, func(st *kaggleState) { st.LogError = logErr })
 		st, _ := m.snapshot()
 		if !st.active() {
 			return
@@ -642,6 +692,19 @@ func (s *Server) handleStartKaggle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st, _ := s.kaggle.snapshot()
+	writeJSON(w, http.StatusOK, st)
+}
+
+// handleResetKaggle forgets the current session (it does not stop anything on Kaggle).
+func (s *Server) handleResetKaggle(w http.ResponseWriter, r *http.Request) {
+	m := s.kaggle
+	m.stopMonitor()
+	m.mu.Lock()
+	m.gen++ // ignore anything the old monitor still reports
+	m.logs = nil
+	m.mu.Unlock()
+	m.update(func(st *kaggleState) { *st = kaggleState{Phase: phaseIdle} })
+	st, _ := m.snapshot()
 	writeJSON(w, http.StatusOK, st)
 }
 
