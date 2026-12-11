@@ -59,7 +59,7 @@ make build    # 输出 bin/xiaozhi-server
 | 语音识别 | `base_url`、`api_key`、`model`、`language`（调用 `/audio/transcriptions`） |
 | 语音合成 | `base_url`、`api_key`、`model`、`voice`、`response_format`（`pcm` 流式或 `wav`）、`sample_rate`、`speed`（调用 `/audio/speech`） |
 
-想用免费 GPU 自己跑开源的 SenseVoice 和 CosyVoice，可以参考 [deploy/kaggle](deploy/kaggle/README.md)：在 Kaggle notebook 里启动 OpenAI 兼容的语音服务，通过 ngrok 暴露给本服务。
+想用免费 GPU 自己跑开源的 SenseVoice、Qwen3-ASR、FireRedASR2、CosyVoice 或 Qwen3-TTS，可以参考 [deploy/kaggle](deploy/kaggle/README.md)：在 Kaggle notebook 里启动 OpenAI 兼容的语音服务，通过 ngrok 暴露给本服务。
 
 ## 会话流程
 
