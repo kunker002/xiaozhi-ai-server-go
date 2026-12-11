@@ -2,10 +2,20 @@
 
 [`xiaozhi-speech-kaggle.ipynb`](xiaozhi-speech-kaggle.ipynb) 在 Kaggle 的免费 GPU 上运行开源模型，并通过 ngrok 暴露成 OpenAI 兼容接口，小智服务端直接用现有的 `openai` 类型 ASR / TTS 对接，不需要改代码。
 
-| 能力 | 模型 | 接口 |
-| --- | --- | --- |
-| 语音识别 | [SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall)（默认，中/粤/英/日/韩），可换 faster-whisper `large-v3-turbo` | `POST /v1/audio/transcriptions` |
-| 语音合成 | [CosyVoice2-0.5B](https://huggingface.co/FunAudioLLM/CosyVoice2-0.5B)（默认）或 [Fun-CosyVoice3-0.5B-2512](https://huggingface.co/FunAudioLLM/Fun-CosyVoice3-0.5B-2512) | `POST /v1/audio/speech`，`pcm` 边合成边返回，也支持 `wav` |
+每次运行在 notebook 开头选一个语音识别引擎和一个语音合成引擎：
+
+| 类型 | `ENGINE` | 默认模型 | 特点 |
+| --- | --- | --- | --- |
+| 语音识别 | `sensevoice`（默认） | [SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) | 最快，中/粤/英/日/韩 |
+| 语音识别 | `qwen3` | [Qwen3-ASR-1.7B](https://github.com/QwenLM/Qwen3-ASR)（可换 0.6B） | 30 种语言、22 种中文方言 |
+| 语音识别 | `firered` | [FireRedASR2-AED](https://huggingface.co/FireRedTeam/FireRedASR2-AED) + FireRedPunc | 普通话准确率最高，自动加标点 |
+| 语音识别 | `whisper` | faster-whisper `large-v3-turbo` | 多语言，中文不如上面几个 |
+| 语音合成 | `cosyvoice`（默认） | [CosyVoice2-0.5B](https://huggingface.co/FunAudioLLM/CosyVoice2-0.5B)（可换 [Fun-CosyVoice3](https://huggingface.co/FunAudioLLM/Fun-CosyVoice3-0.5B-2512)） | 真流式，首包快，可克隆音色 |
+| 语音合成 | `qwen3` | [Qwen3-TTS-12Hz-1.7B-CustomVoice](https://github.com/QwenLM/Qwen3-TTS)（可换 0.6B 或 Base） | 自带 9 个音色，支持语气/方言指令；Base 用于克隆 |
+
+接口：`POST /v1/audio/transcriptions`、`POST /v1/audio/speech`（`pcm` 边合成边返回，也支持 `wav`）。
+
+这些模型要求的 transformers 版本互相冲突（CosyVoice 和 FireRedASR2 要 4.51，Qwen3-ASR 要 4.57.6，Qwen3-TTS 要 4.57.3），所以 notebook 给选中的 ASR 和 TTS 各建一个虚拟环境（共用 Kaggle 自带的 PyTorch），分别跑在两张 T4 上，前面再由一个网关统一对外提供接口和 API Key 校验。
 
 另有 `GET /v1/voices`（列出音色）和 `GET /health`。
 
@@ -30,13 +40,15 @@
 4. 调试：直接 Run All。倒数第二个单元会经过公网地址合成一句话再识别回来，能听到声音、看到识别结果就说明通了。
 5. 日常使用：Save Version → **Save & Run All (Commit)**。这样在后台运行，关掉浏览器也不会断，到 `MAX_HOURS`（默认 11.5 小时）自动退出。不用的时候在 Kaggle 的 Your Work 里停止运行，以节省额度。
 
-首次运行大约 5 到 8 分钟（安装依赖约 3 到 5 分钟，下载并加载模型 1 到 3 分钟）。
+首次运行大约 5 到 15 分钟，取决于选的模型（安装依赖 3 到 8 分钟，下载并加载模型 1 到 5 分钟）。
 
 第一个配置单元可以修改：
 
-- `TTS_MODEL`：`CosyVoice2-0.5B` 或 `Fun-CosyVoice3-0.5B-2512`
-- `ASR_ENGINE` / `ASR_MODEL`：`sensevoice` + `FunAudioLLM/SenseVoiceSmall`，或 `whisper` + `large-v3-turbo`
-- `VOICE_DIR`：自定义音色目录，见下文
+- `ASR_ENGINE` / `ASR_MODEL`：引擎和模型，模型留空用上表的默认值
+- `TTS_ENGINE` / `TTS_MODEL`：同上，例如 `FunAudioLLM/Fun-CosyVoice3-0.5B-2512`、`Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice`
+- `MODEL_DTYPE`：Qwen3 模型的精度，默认 `float16`。T4 不支持 `bfloat16`，如果自测单元里合成出来是噪音、或识别结果和原文差很多，改成 `float32`（更慢但稳）
+- `VOICE_DIR` / `DEFAULT_VOICE`：自定义音色，见下文
+- `TTS_LANGUAGE`：仅 Qwen3-TTS，默认 `Auto`
 - `MAX_HOURS`：运行多少小时后自动退出
 
 ## 3. 配置小智服务端
@@ -69,24 +81,33 @@ seed:
     tts: Kaggle CosyVoice2
 ```
 
-`model` 字段只用于显示，服务端实际使用 notebook 里加载的模型。
+`model` 字段只用于显示，服务端实际使用 notebook 里加载的模型。换引擎后要同步改 `voice`：
+
+| TTS 引擎 | `voice` 可填 |
+| --- | --- |
+| CosyVoice | `default`，或 `VOICE_DIR` 里的音色名 |
+| Qwen3-TTS CustomVoice | `Vivian`、`Serena`（中文女声）、`Uncle_Fu`（中文男声）、`Dylan`（北京话）、`Eric`（四川话）、`Ryan`、`Aiden`（英文）、`Ono_Anna`（日文）、`Sohee`（韩文） |
+| Qwen3-TTS Base | `VOICE_DIR` 里的音色名 |
+
+notebook 的自测单元会打印当前可用的音色，也可以访问 `GET /v1/voices` 查看。
 
 ## 4. 自定义音色
 
-CosyVoice 是零样本克隆：给一段 3 到 10 秒的清晰人声和它的文字，就能用这个声音说话。
+CosyVoice 和 Qwen3-TTS Base 都支持零样本克隆：给一段 3 到 10 秒的清晰人声和它的文字，就能用这个声音说话。
 
 1. 准备 `小美.wav`（16 kHz 以上，单人、无背景音乐）和 `小美.txt`（wav 里说的原话）。
 2. 把这两个文件上传为一个 Kaggle Dataset，在 notebook 里 Add Input 加上它。
 3. 把 `VOICE_DIR` 设为数据集路径（例如 `/kaggle/input/my-voices`），重新运行。
 4. 服务端 TTS 的 `voice` 填 `小美`。
 
-`voice` 填不存在的名字时会使用 `DEFAULT_VOICE`。服务端传来的 `instructions`（例如「用四川话说」「语气开心一点」）会转成 CosyVoice 的指令合成。
+`voice` 填不存在的名字时会使用 `DEFAULT_VOICE`。服务端传来的 `instructions`（例如「用四川话说」「语气开心一点」）会转给 CosyVoice 或 Qwen3-TTS CustomVoice 做指令合成。
 
 ## 5. 限制和注意事项
 
 - **Kaggle 额度**：GPU 每周约 30 小时（每周重置），单次会话最长 12 小时，交互模式下长时间无操作会被断开。会话结束后 ngrok 地址就失效，小智会因为 ASR / TTS 请求失败而无法对话，需要重新运行 notebook。所以这套方案适合自己测试和日常轻量使用，不适合需要 24 小时在线的场景。
 - **Kaggle 规则**：Kaggle notebook 面向数据科学和机器学习用途。我没有找到明确禁止 ngrok 隧道的条款，但 Kaggle 保留终止会话、限制账号的权利。请只给自己的设备使用，不要把地址公开给别人，不要用来跑与 AI 无关的服务，并以 Kaggle 当前的服务条款为准。
 - **ngrok 免费版**：每月 1 GB 出站流量、2 万次请求。TTS 返回 24 kHz PCM 约每秒 48 KB，1 GB 大约能合成 5.8 小时语音；`sample_rate` 改成 16000 大约 8.7 小时。超出后需要等下个月或升级。ngrok 的浏览器警告页只拦截浏览器访问，不影响小智服务端调用。
-- **延迟**：请求要经过 ngrok 转发到 Kaggle 的海外机房，国内网络下每次请求通常会多出几百毫秒。CosyVoice2 在 T4 上首包大约 1 秒左右，CosyVoice3 更慢一些。
+- **延迟**：请求要经过 ngrok 转发到 Kaggle 的海外机房，国内网络下每次请求通常会多出几百毫秒。CosyVoice 是真流式，首包最快。Qwen3-TTS 的 Python 包按整句返回，要等一句话合成完才开始播放，句子长时等待更明显；想要更快可以换 0.6B。Qwen3-ASR 和 FireRedASR2 比 SenseVoice 慢，但准确率更高。
 - **GPU 型号**：如果分到的是 P100，新版 PyTorch 可能已不支持，请换 T4 x2。
-- **依赖版本**：notebook 直接使用 Kaggle 自带的 PyTorch，只额外固定了 `transformers==4.51.3`（CosyVoice 需要）。如果 Kaggle 镜像升级后安装或加载失败，请根据报错调整安装单元里的版本，或带上日志提 issue。
+- **精度**：T4 不支持 `bfloat16`，Qwen3 模型默认用 `float16`。官方示例都是 `bfloat16`，`float16` 偶尔会数值溢出，出现问题就改 `MODEL_DTYPE = "float32"`。
+- **依赖版本**：notebook 直接使用 Kaggle 自带的 PyTorch，每个引擎的虚拟环境只覆盖它需要的库版本。如果 Kaggle 镜像升级后安装或加载失败，请根据报错调整安装单元里的版本，或带上日志提 issue。
