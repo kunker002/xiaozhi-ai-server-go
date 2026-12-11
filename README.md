@@ -48,6 +48,26 @@ make build    # 输出 bin/xiaozhi-server
 
 开启 `server.auth.enabled` 后，设备必须携带 OTA 下发的 Token（HMAC-SHA256，与 Python 版格式一致）；`allowed_devices` 中的设备可免 Token。
 
+## 手机语音对讲（无需小智硬件）
+
+管理员在控制台「用户管理」中创建账号（可为每个用户指定智能体），用户用手机浏览器打开 `http://<服务器地址>:8000/talk` 登录后即可直接对话：
+
+- **按住说话**：按住按钮说话，松开后识别并回答（类似对讲机）
+- **免提对话**：连续聆听，说完停顿约一秒自动识别
+- **打字**：直接输入文字
+
+每个用户对应一台虚拟设备 `user-<用户ID>`，会出现在设备列表中，聊天记录可在控制台和手机端查看。用户可在手机端修改密码、清空记录；停用或删除用户会立即断开其对话。`user-` 开头的设备 ID 为保留前缀，只能用登录后下发的 Token 连接，OTA 接口不会为它签发 Token。
+
+> 手机浏览器只允许在 **HTTPS**（或 localhost）页面使用麦克风。公网或局域网使用时，请在前面加一层 HTTPS 反向代理（如 Caddy、Nginx），然后访问 `https://<域名>/talk`。
+
+| 接口 | 说明 |
+| --- | --- |
+| `POST /api/user/login` | 用户登录 |
+| `GET /api/user/me`、`POST /api/user/password` | 个人信息、修改密码 |
+| `GET /api/user/voice-client` | 获取本用户虚拟设备的 WebSocket 凭证 |
+| `GET/DELETE /api/user/messages` | 查看 / 清空自己的聊天记录 |
+| `GET/POST /api/users`、`PUT/DELETE /api/users/{id}` | 管理员管理用户 |
+
 ## 配置说明
 
 `config.yaml` 只放静态配置（端口、管理员、VAD 参数、唤醒词等）。智能体、模型和设备绑定保存在 SQLite 中，在控制台修改后对新连接立即生效。`seed` 段只在数据库为空时写入一次，用来在首次启动时预置模型与默认智能体。
@@ -105,8 +125,8 @@ make build    # 输出 bin/xiaozhi-server
 ```
 cmd/xiaozhi-server      入口
 internal/config         配置加载
-internal/store          SQLite 存储（模型、智能体、设备、MCP 服务、聊天记录）
-internal/auth           设备 Token 与控制台登录 Token
+internal/store          SQLite 存储（模型、智能体、设备、用户、MCP 服务、聊天记录）
+internal/auth           设备 Token、控制台与用户登录 Token、密码哈希
 internal/audio          PCM / WAV / Opus / 二进制协议
 internal/vad            能量 VAD
 internal/providers      asr / llm / tts（OpenAI 兼容）

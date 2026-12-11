@@ -149,3 +149,19 @@ func (m *Manager) resolve(deviceID string) (*pipeline, error) {
 	}
 	return p, nil
 }
+
+// KickDevice closes every live session of a device and returns how many were closed.
+func (m *Manager) KickDevice(deviceID string) int {
+	m.mu.Lock()
+	var list []*Session
+	for _, s := range m.sessions {
+		if s.deviceID == deviceID {
+			list = append(list, s)
+		}
+	}
+	m.mu.Unlock()
+	for _, s := range list {
+		s.Close()
+	}
+	return len(list)
+}

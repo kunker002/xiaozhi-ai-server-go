@@ -7,6 +7,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -57,6 +59,26 @@ type Message struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+// User is an app account that can talk to an agent from a phone browser.
+type User struct {
+	ID           int64     `json:"id"`
+	Username     string    `json:"username"`
+	PasswordHash string    `json:"-"`
+	Nickname     string    `json:"nickname"`
+	AgentID      int64     `json:"agent_id"`
+	Enabled      bool      `json:"enabled"`
+	LastLogin    time.Time `json:"last_login"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// DeviceID is the virtual device a user's phone sessions run as.
+func (u *User) DeviceID() string { return UserDevicePrefix + strconv.FormatInt(u.ID, 10) }
+
+// UserDevicePrefix marks virtual devices that belong to app users.
+const UserDevicePrefix = "user-"
+
+var ErrDuplicate = errors.New("duplicate")
+
 type Store struct{ db *sql.DB }
 
 const schema = `
@@ -100,6 +122,16 @@ CREATE TABLE IF NOT EXISTS messages (
 	created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_device ON messages(device_id, id);
+CREATE TABLE IF NOT EXISTS users (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+	password_hash TEXT NOT NULL,
+	nickname TEXT NOT NULL DEFAULT '',
+	agent_id INTEGER NOT NULL DEFAULT 0,
+	enabled INTEGER NOT NULL DEFAULT 1,
+	last_login INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL
+);
 `
 
 func Open(path string) (*Store, error) {
@@ -295,7 +327,10 @@ func (s *Store) DeleteAgent(id int64) error {
 	if err := affected(s.db.Exec(`DELETE FROM agents WHERE id=?`, id)); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`UPDATE devices SET agent_id=0 WHERE agent_id=?`, id)
+	if _, err := s.db.Exec(`UPDATE devices SET agent_id=0 WHERE agent_id=?`, id); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`UPDATE users SET agent_id=0 WHERE agent_id=?`, id)
 	return err
 }
 
@@ -457,4 +492,107 @@ func (s *Store) DailyMessageCounts(n int) ([]DayCount, error) {
 type DayCount struct {
 	Date  string `json:"date"`
 	Count int    `json:"count"`
+}
+
+// ---- users ----
+
+const userCols = `id, username, password_hash, nickname, agent_id, enabled, last_login, created_at`
+
+func scanUser(r scanner) (*User, error) {
+	var u User
+	var enabled int
+	var last, created int64
+	if err := r.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Nickname, &u.AgentID, &enabled, &last, &created); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	u.Enabled = enabled == 1
+	u.LastLogin, u.CreatedAt = fromMs(last), fromMs(created)
+	return &u, nil
+}
+
+func (s *Store) ListUsers() ([]User, error) {
+	rows, err := s.db.Query(`SELECT ` + userCols + ` FROM users ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []User{}
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *u)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetUser(id int64) (*User, error) {
+	return scanUser(s.db.QueryRow(`SELECT `+userCols+` FROM users WHERE id=?`, id))
+}
+
+func (s *Store) GetUserByName(username string) (*User, error) {
+	return scanUser(s.db.QueryRow(`SELECT `+userCols+` FROM users WHERE username=?`, username))
+}
+
+// SaveUser inserts or updates a user. An empty PasswordHash on update keeps the old password.
+func (s *Store) SaveUser(u *User) error {
+	var err error
+	if u.ID == 0 {
+		u.CreatedAt = time.Now()
+		var res sql.Result
+		res, err = s.db.Exec(`INSERT INTO users(username, password_hash, nickname, agent_id, enabled, created_at) VALUES(?,?,?,?,?,?)`,
+			u.Username, u.PasswordHash, u.Nickname, u.AgentID, b2i(u.Enabled), ms(u.CreatedAt))
+		if err == nil {
+			u.ID, _ = res.LastInsertId()
+		}
+	} else if u.PasswordHash != "" {
+		err = affected(s.db.Exec(`UPDATE users SET username=?, password_hash=?, nickname=?, agent_id=?, enabled=? WHERE id=?`,
+			u.Username, u.PasswordHash, u.Nickname, u.AgentID, b2i(u.Enabled), u.ID))
+	} else {
+		err = affected(s.db.Exec(`UPDATE users SET username=?, nickname=?, agent_id=?, enabled=? WHERE id=?`,
+			u.Username, u.Nickname, u.AgentID, b2i(u.Enabled), u.ID))
+	}
+	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
+		return ErrDuplicate
+	}
+	return err
+}
+
+func (s *Store) SetUserPassword(id int64, hash string) error {
+	return affected(s.db.Exec(`UPDATE users SET password_hash=? WHERE id=?`, hash, id))
+}
+
+func (s *Store) TouchUserLogin(id int64) error {
+	_, err := s.db.Exec(`UPDATE users SET last_login=? WHERE id=?`, ms(time.Now()), id)
+	return err
+}
+
+// DeleteUser removes the user together with its virtual device and chat history.
+func (s *Store) DeleteUser(id int64) error {
+	if err := affected(s.db.Exec(`DELETE FROM users WHERE id=?`, id)); err != nil {
+		return err
+	}
+	dev := UserDevicePrefix + strconv.FormatInt(id, 10)
+	if _, err := s.db.Exec(`DELETE FROM devices WHERE device_id=?`, dev); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM messages WHERE device_id=?`, dev)
+	return err
+}
+
+// EnsureUserDevice registers the user's virtual device and keeps its alias and agent in sync with the user.
+func (s *Store) EnsureUserDevice(u *User, clientID string) error {
+	if err := s.TouchDevice(u.DeviceID(), clientID, "phone", ""); err != nil {
+		return err
+	}
+	alias := u.Nickname
+	if alias == "" {
+		alias = u.Username
+	}
+	_, err := s.db.Exec(`UPDATE devices SET alias=?, agent_id=? WHERE device_id=?`, "📱 "+alias, u.AgentID, u.DeviceID())
+	return err
 }
