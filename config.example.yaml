@@ -69,6 +69,9 @@ seed:
         voice: FunAudioLLM/CosyVoice2-0.5B:anna
         response_format: pcm
         sample_rate: 24000
+    # 在 Kaggle 免费 GPU 上自建 SenseVoice + CosyVoice（见 deploy/kaggle/README.md）时，
+    # 把上面 ASR / TTS 的 base_url 换成 https://<你的域名>.ngrok-free.app/v1，
+    # api_key 填 Kaggle Secrets 里的 XIAOZHI_API_KEY，TTS 的 voice 填 default。
   agent:
     name: 小智
     llm: DeepSeek
