@@ -549,6 +549,7 @@ func (s *Session) chat(ctx context.Context, text string, push func(string)) {
 	if s.mcp != nil {
 		tools = append(tools, s.mcp.Tools()...)
 	}
+	tools = appendExternalTools(tools, s.m.mcp.Tools())
 
 	emotionSent := false
 	var reply strings.Builder
@@ -688,6 +689,9 @@ func (s *Session) execTool(ctx context.Context, c llm.ToolCall) (string, error) 
 	}
 	if s.mcp != nil && s.mcp.Has(c.Function.Name) {
 		return s.mcp.CallTool(ctx, c.Function.Name, c.Function.Arguments)
+	}
+	if s.m.mcp.Has(c.Function.Name) {
+		return s.m.mcp.CallTool(ctx, c.Function.Name, c.Function.Arguments)
 	}
 	return "", errors.New("unknown tool " + c.Function.Name)
 }

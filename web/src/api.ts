@@ -69,6 +69,34 @@ export type Stats = {
   auth_enabled: boolean;
 }
 
+export type MCPTransport = 'stdio' | 'sse' | 'http';
+
+export type MCPToolInfo = {
+  name: string;
+  description: string;
+  exposed: string;
+}
+
+export type MCPServer = {
+  id: number;
+  name: string;
+  transport: MCPTransport;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+  tools?: string[];
+  enabled: boolean;
+  created_at: string;
+  status: {
+    state: 'disabled' | 'connecting' | 'connected' | 'error';
+    error?: string;
+    connected_at?: string;
+    tools: MCPToolInfo[];
+  };
+}
+
 export type TestClient = {
   device_id: string;
   client_id: string;
@@ -194,6 +222,14 @@ export const api = {
     ),
   clearMessages: (deviceId: string) =>
     request<void>('DELETE', `/api/messages?device_id=${encodeURIComponent(deviceId)}`),
+  mcpServers: () => request<MCPServer[]>('GET', '/api/mcp-servers'),
+  saveMCPServer: (m: Partial<MCPServer>) =>
+    m.id ? request<MCPServer>('PUT', `/api/mcp-servers/${m.id}`, m) : request<MCPServer>('POST', '/api/mcp-servers', m),
+  deleteMCPServer: (id: number) => request<void>('DELETE', `/api/mcp-servers/${id}`),
+  reconnectMCPServer: (id: number) => request<void>('POST', `/api/mcp-servers/${id}/reconnect`),
+  testMCPServer: (m: Partial<MCPServer>) =>
+    request<{ok: boolean; tools?: MCPToolInfo[]; error?: string; took_ms: number}>('POST', '/api/mcp-servers/test', m),
+  importMCPServers: (config: unknown) => request<{imported: number}>('POST', '/api/mcp-servers/import', config),
   testClient: (deviceId: string) =>
     request<TestClient>('GET', `/api/test-client?device_id=${encodeURIComponent(deviceId)}`),
   users: () => request<User[]>('GET', '/api/users'),

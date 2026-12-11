@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kunker002/xiaozhi-ai-server-go/internal/config"
+	"github.com/kunker002/xiaozhi-ai-server-go/internal/mcphub"
 	"github.com/kunker002/xiaozhi-ai-server-go/internal/providers/asr"
 	"github.com/kunker002/xiaozhi-ai-server-go/internal/providers/llm"
 	"github.com/kunker002/xiaozhi-ai-server-go/internal/providers/tts"
@@ -19,6 +20,7 @@ type Manager struct {
 	cfg   *config.Config
 	store *store.Store
 	log   *slog.Logger
+	mcp   *mcphub.Hub // external MCP servers, may be nil
 
 	mu       sync.Mutex
 	sessions map[string]*Session
@@ -27,6 +29,12 @@ type Manager struct {
 func NewManager(cfg *config.Config, st *store.Store, log *slog.Logger) *Manager {
 	return &Manager{cfg: cfg, store: st, log: log, sessions: map[string]*Session{}}
 }
+
+// SetMCP attaches the external MCP hub whose tools every session can call.
+func (m *Manager) SetMCP(h *mcphub.Hub) { m.mcp = h }
+
+// MCP returns the external MCP hub (nil when none is attached).
+func (m *Manager) MCP() *mcphub.Hub { return m.mcp }
 
 // Info describes a live session for the manager console.
 type Info struct {
