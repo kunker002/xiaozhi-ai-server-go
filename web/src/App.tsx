@@ -11,17 +11,26 @@ import {ModelsPage} from './pages/Models';
 import {DevicesPage} from './pages/Devices';
 import {HistoryPage} from './pages/History';
 import {PlaygroundPage} from './pages/Playground';
+import {UsersPage} from './pages/Users';
+import {TalkApp} from './pages/Talk';
 
 const NAV = [
   {href: '/', label: '概览', icon: 'info'},
   {href: '/agents', label: '智能体', icon: 'wrench'},
   {href: '/models', label: '模型配置', icon: 'viewColumns'},
   {href: '/devices', label: '设备管理', icon: 'menu'},
+  {href: '/users', label: '用户管理', icon: 'check'},
   {href: '/history', label: '聊天记录', icon: 'clock'},
   {href: '/playground', label: '在线测试', icon: 'microphone'},
 ] as const;
 
 export function App() {
+  // The phone talk page is for app users and has its own login.
+  if (useLocation().pathname.startsWith('/talk')) return <TalkApp />;
+  return <Console />;
+}
+
+function Console() {
   const [authed, setAuthed] = useState(() => !!getToken());
   const location = useLocation();
 
@@ -70,6 +79,7 @@ export function App() {
         <Route path="/models" element={<ModelsPage />} />
         <Route path="/devices" element={<DevicesPage />} />
         <Route path="/history" element={<HistoryPage />} />
+        <Route path="/users" element={<UsersPage />} />
         <Route path="/playground" element={<PlaygroundPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

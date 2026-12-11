@@ -4,7 +4,10 @@ package auth
 
 import (
 	"crypto/hmac"
+	"crypto/pbkdf2"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"strconv"
 	"strings"
@@ -68,4 +71,61 @@ func (s *Signer) verify(token, prefix string) bool {
 		return false
 	}
 	return hmac.Equal([]byte(sig), []byte(s.sign(prefix+tsStr)))
+}
+
+// UserToken returns a token for an app user (phone voice chat). It is signed
+// with a different prefix so it can never pass as an admin token.
+func (s *Signer) UserToken(userID int64) string {
+	ts := time.Now().Unix()
+	id := strconv.FormatInt(userID, 10)
+	return id + "." + s.sign("user|"+id+"|"+strconv.FormatInt(ts, 10)) + "." + strconv.FormatInt(ts, 10)
+}
+
+// VerifyUser returns the user id of a valid user token.
+func (s *Signer) VerifyUser(token string) (int64, bool) {
+	idPart, rest, ok := strings.Cut(token, ".")
+	if !ok {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(idPart, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, false
+	}
+	return id, s.verify(rest, "user|"+idPart+"|")
+}
+
+// HashPassword derives a salted PBKDF2-SHA256 hash: "pbkdf2$<iter>$<salt>$<hash>".
+func HashPassword(password string) (string, error) {
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return "", err
+	}
+	key, err := pbkdf2.Key(sha256.New, password, salt, pbkdf2Iter, 32)
+	if err != nil {
+		return "", err
+	}
+	enc := base64.RawStdEncoding
+	return "pbkdf2$" + strconv.Itoa(pbkdf2Iter) + "$" + enc.EncodeToString(salt) + "$" + enc.EncodeToString(key), nil
+}
+
+const pbkdf2Iter = 120000
+
+// CheckPassword reports whether password matches a hash from HashPassword.
+func CheckPassword(hash, password string) bool {
+	parts := strings.Split(hash, "$")
+	if len(parts) != 4 || parts[0] != "pbkdf2" {
+		return false
+	}
+	iter, err := strconv.Atoi(parts[1])
+	if err != nil || iter <= 0 {
+		return false
+	}
+	enc := base64.RawStdEncoding
+	salt, err1 := enc.DecodeString(parts[2])
+	want, err2 := enc.DecodeString(parts[3])
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	got, err := pbkdf2.Key(sha256.New, password, salt, iter, len(want))
+	return err == nil && subtle.ConstantTimeCompare(got, want) == 1
 }
