@@ -3,10 +3,11 @@ import {createRoot} from 'react-dom/client';
 import {BrowserRouter, Link as RouterLink} from 'react-router-dom';
 import '@astryxdesign/core/reset.css';
 import '@astryxdesign/core/astryx.css';
+import '@fontsource-variable/inter';
 import {Theme} from '@astryxdesign/core/theme';
 import {LinkProvider} from '@astryxdesign/core/Link';
 import {ToastViewport} from '@astryxdesign/core/Toast';
-import {themes, defaultThemeSlug} from './astryx-themes';
+import {themes, defaultThemeSlug, themeModes} from './astryx-themes';
 import {App} from './App';
 
 // Route Astryx links (SideNav items, Link, Button href) through the client-side router.
@@ -19,7 +20,7 @@ const AppLink = forwardRef<HTMLAnchorElement, AnchorHTMLAttributes<HTMLAnchorEle
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <Theme theme={themes[defaultThemeSlug]}>
+    <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? 'system'}>
       <BrowserRouter>
         <LinkProvider component={AppLink}>
           <ToastViewport position="bottomEnd">
