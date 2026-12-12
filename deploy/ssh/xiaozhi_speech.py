@@ -297,13 +297,34 @@ def watch_stop():
         time.sleep(2)
 
 
+def reachable(url):
+    import urllib.request
+    try:
+        urllib.request.urlopen(url, timeout=10).close()
+        return True
+    except Exception:
+        return False
+
+
+def pick_hf_endpoint():
+    """Use hf-mirror.com when huggingface.co is unreachable (as from mainland China)."""
+    if reachable("https://huggingface.co/api/models/FunAudioLLM/SenseVoiceSmall"):
+        return ""
+    if reachable("https://hf-mirror.com/api/models/FunAudioLLM/SenseVoiceSmall"):
+        say("连不上 huggingface.co，改用镜像 https://hf-mirror.com 下载模型")
+        return "https://hf-mirror.com"
+    say("⚠️ 连不上 huggingface.co 和 hf-mirror.com，模型可能下载失败；可以在平台里填可用的 Hugging Face 镜像")
+    return ""
+
+
 def stage2():
     global SETUP_DONE, ASR_MODEL, TTS_MODEL
     import requests
     assert ASR_ENGINE in ("sensevoice", "qwen3", "firered", "whisper"), ASR_ENGINE
     assert TTS_ENGINE in ("cosyvoice", "qwen3"), TTS_ENGINE
-    if HF_ENDPOINT:
-        os.environ["HF_ENDPOINT"] = HF_ENDPOINT
+    hf = HF_ENDPOINT or pick_hf_endpoint()
+    if hf:
+        os.environ["HF_ENDPOINT"] = hf
     os.environ.setdefault("HF_HOME", os.path.join(WORK, "hf-cache"))
 
     gpus = gpu_ids()
