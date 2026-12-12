@@ -38,6 +38,9 @@ export class VoiceClient {
   // Whether captured frames are sent to the server.
   private sending = false;
   private pressed = false;
+  // Push-to-talk clip being recorded locally; null when not recording.
+  private recording: number[] | null = null;
+  private clipSource: AudioBufferSourceNode | null = null;
   private speaking = false;
   private onHello: (() => void) | null = null;
   private onFail: ((reason: string) => void) | null = null;
@@ -46,7 +49,8 @@ export class VoiceClient {
 
   /** Opens the WebSocket; resolves once the server's hello arrives. */
   connect(deviceId: string, clientId: string, token: string): Promise<void> {
-    this.close();
+    // Replace only the socket: a push-to-talk clip may be recording right now.
+    this.closeSocket();
     const ready = new Promise<void>((resolve, reject) => {
       this.onHello = resolve;
       this.onFail = reason => reject(new Error(reason || '连接失败'));
@@ -74,7 +78,9 @@ export class VoiceClient {
       if (this.ws !== ws) return;
       this.ws = null;
       this.speaking = false;
-      this.stopMic();
+      this.stopPlayback();
+      // Keep recording a push-to-talk clip; it is sent after reconnecting.
+      if (!this.recording) this.stopMic();
       const reason = e.reason || (e.code === 1006 ? '连接被拒绝或中断' : '');
       this.onFail?.(reason);
       this.onHello = this.onFail = null;
@@ -136,33 +142,68 @@ export class VoiceClient {
     if (this.playCtx.state === 'suspended') this.playCtx.resume();
   }
 
-  /** Push-to-talk: start a manual utterance (opens the mic on first use). */
-  async pressStart() {
+  /**
+   * Push-to-talk, step 1: record locally while the button is held (opens the mic on first use).
+   * Nothing is sent until sendClip. Returns false if released before the mic was ready.
+   */
+  async recordStart(): Promise<boolean> {
     this.pressed = true;
     this.unlockAudio();
     if (!this.micStream) await this.openMic();
-    // Released while the permission prompt was open: nothing to send.
-    if (!this.pressed) return;
-    this.mode = 'manual';
-    this.micOn = true;
+    if (!this.pressed) return false;
     if (this.speaking || this.sources.size > 0) this.abort();
+    this.stopClip();
     this.pending = [];
-    this.send({type: 'listen', state: 'start', mode: 'manual'});
-    this.sending = true;
-    this.onEvent({type: 'listening', isListening: true});
+    this.recording = [];
+    return true;
   }
 
-  /** Push-to-talk: end the utterance; the server recognizes what was said. */
-  pressEnd() {
+  /** Push-to-talk, step 2: stop recording and return the clip (16 kHz mono PCM). */
+  recordStop(): Int16Array {
     this.pressed = false;
-    if (!this.sending || this.mode !== 'manual') return;
-    this.sending = false;
-    if (this.pending.length > 0 && this.isConnected) {
-      this.ws!.send(Int16Array.from(this.pending).buffer);
-    }
+    const rec = this.recording ?? [];
+    rec.push(...this.pending);
+    this.recording = null;
     this.pending = [];
+    return Int16Array.from(rec);
+  }
+
+  /** Plays a recorded clip back on the phone; onEnd fires when it finishes or is stopped. */
+  playClip(pcm: Int16Array, onEnd: () => void) {
+    this.stopClip();
+    this.unlockAudio();
+    const ctx = this.playCtx!;
+    const buf = ctx.createBuffer(1, pcm.length, IN_RATE);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 0x8000;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    src.onended = () => {
+      if (this.clipSource === src) this.clipSource = null;
+      onEnd();
+    };
+    src.start();
+    this.clipSource = src;
+  }
+
+  stopClip() {
+    const src = this.clipSource;
+    this.clipSource = null;
+    src?.stop();
+  }
+
+  /** Push-to-talk, step 3: upload the clip as one manual utterance for recognition. */
+  sendClip(pcm: Int16Array) {
+    if (!this.isConnected) throw new Error('未连接');
+    this.stopClip();
+    if (this.speaking || this.sources.size > 0) this.abort();
+    this.mode = 'manual';
+    this.send({type: 'listen', state: 'start', mode: 'manual'});
+    for (let i = 0; i < pcm.length; i += FRAME_SAMPLES) {
+      this.ws!.send(pcm.slice(i, i + FRAME_SAMPLES).buffer);
+    }
     this.send({type: 'listen', state: 'stop'});
-    this.onEvent({type: 'listening', isListening: false});
   }
 
   sendText(text: string) {
@@ -208,10 +249,15 @@ export class VoiceClient {
       }
       pos -= input.length;
       while (this.pending.length >= FRAME_SAMPLES) {
-        const frame = Int16Array.from(this.pending.splice(0, FRAME_SAMPLES));
-        if (this.sending && this.isConnected) this.ws!.send(frame.buffer);
+        const frame = this.pending.splice(0, FRAME_SAMPLES);
+        if (this.recording) {
+          // Cap a clip at 60 s, the server's limit for one utterance.
+          if (this.recording.length < IN_RATE * 60) this.recording.push(...frame);
+        } else if (this.sending && this.isConnected) {
+          this.ws!.send(Int16Array.from(frame).buffer);
+        }
       }
-      if (!this.sending) this.pending = [];
+      if (!this.sending && !this.recording) this.pending = [];
     };
     ctx.createMediaStreamSource(stream).connect(node);
     this.micCtx = ctx;
@@ -223,6 +269,7 @@ export class VoiceClient {
     const wasOn = this.micOn;
     this.micOn = false;
     this.sending = false;
+    this.recording = null;
     this.micStream?.getTracks().forEach(t => t.stop());
     this.micCtx?.close();
     this.micCtx = null;
@@ -259,6 +306,10 @@ export class VoiceClient {
 
   close() {
     this.stopMic();
+    this.closeSocket();
+  }
+
+  private closeSocket() {
     this.stopPlayback();
     this.speaking = false;
     const ws = this.ws;
@@ -273,6 +324,7 @@ export class VoiceClient {
 
   /** Closes the connection and releases the microphone and speaker. */
   dispose() {
+    this.stopClip();
     this.close();
     this.playCtx?.close();
     this.playCtx = null;

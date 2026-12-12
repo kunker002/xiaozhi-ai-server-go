@@ -33,6 +33,10 @@ type Mode = 'ptt' | 'handsfree' | 'text';
 
 let nextId = 1;
 
+// Clips are 16 kHz mono; anything under 0.3 s is a mis-tap.
+const CLIP_RATE = 16000;
+const MIN_CLIP_SAMPLES = CLIP_RATE * 0.3;
+
 export function TalkApp() {
   const [authed, setAuthed] = useState(() => !!getUserToken());
   useEffect(() => setUserUnauthorizedHandler(() => setAuthed(false)), []);
@@ -149,6 +153,10 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
   const [mode, setMode] = useState<Mode>('ptt');
   const [listening, setListening] = useState(false);
   const [holding, setHolding] = useState(false);
+  // Recorded push-to-talk clip waiting to be reviewed and sent.
+  const [clip, setClip] = useState<Int16Array | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [sendingClip, setSendingClip] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [emotion, setEmotion] = useState('');
   const [lines, setLines] = useState<Line[]>([]);
@@ -167,7 +175,6 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
           setStatus(e.status);
           if (e.status === 'closed') {
             setListening(false);
-            setHolding(false);
             setSpeaking(false);
           }
           break;
@@ -251,15 +258,55 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
 
   const pressStart = () => {
     setHolding(true);
+    setClip(null);
+    setPlaying(false);
     client.current?.unlockAudio();
+    // Connect in the background so sending is quick; recording itself stays on the phone.
+    ensureConnected().catch(() => {});
     run(async () => {
-      await ensureConnected();
-      await client.current!.pressStart();
+      await client.current!.recordStart();
     });
   };
   const pressEnd = () => {
+    if (!holding) return;
     setHolding(false);
-    client.current?.pressEnd();
+    const pcm = client.current?.recordStop();
+    if (!pcm) return;
+    if (pcm.length < MIN_CLIP_SAMPLES) {
+      setError('说话时间太短，请按住按钮再说一次');
+      return;
+    }
+    setClip(pcm);
+  };
+
+  const togglePlay = () => {
+    if (!clip) return;
+    if (playing) {
+      client.current?.stopClip();
+      return;
+    }
+    setPlaying(true);
+    client.current?.playClip(clip, () => setPlaying(false));
+  };
+
+  const discardClip = () => {
+    client.current?.stopClip();
+    setClip(null);
+  };
+
+  const sendClip = () => {
+    if (!clip) return;
+    const pcm = clip;
+    setSendingClip(true);
+    run(async () => {
+      try {
+        await ensureConnected();
+        client.current!.sendClip(pcm);
+        setClip(null);
+      } finally {
+        setSendingClip(false);
+      }
+    });
   };
 
   const toggleHandsFree = () =>
@@ -276,6 +323,7 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
 
   const changeMode = (m: string) => {
     client.current?.stopMic();
+    discardClip();
     setMode(m as Mode);
   };
 
@@ -306,8 +354,10 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
 
   const connected = status === 'connected';
   const statusText = holding
-    ? '正在听，松开发送'
-    : speaking
+    ? '正在录音，松开后可回放'
+    : clip
+      ? '录好了，可以回放后再发送'
+      : speaking
       ? `${agentName}正在说话…`
       : listening
         ? '正在聆听，说完停顿一下即可'
@@ -359,9 +409,29 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
           <SegmentedControlItem value="handsfree" label="免提对话" />
           <SegmentedControlItem value="text" label="打字" />
         </SegmentedControl>
-        {mode === 'ptt' && (
+        {mode === 'ptt' && clip && (
+          <VStack gap={2}>
+            <Text type="supporting" color="secondary">
+              录音 {(clip.length / CLIP_RATE).toFixed(1)} 秒
+            </Text>
+            <HStack gap={2}>
+              <Button label={playing ? '停止' : '回放'} size="lg" width="100%" onClick={togglePlay} />
+              <Button label="重录" variant="ghost" size="lg" width="100%" onClick={discardClip} />
+              <Button
+                label="发送"
+                variant="primary"
+                size="lg"
+                width="100%"
+                elevation="low"
+                isLoading={sendingClip}
+                onClick={sendClip}
+              />
+            </HStack>
+          </VStack>
+        )}
+        {mode === 'ptt' && !clip && (
           <Button
-            label={holding ? '松开 发送' : '按住 说话'}
+            label={holding ? '松开 结束录音' : '按住 说话'}
             variant={holding ? 'destructive' : 'primary'}
             size="lg"
             width="100%"
@@ -422,7 +492,7 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
             {lines.length === 0 ? (
               <EmptyState
                 title={`你好，我是${agentName}`}
-                description="按住下方按钮说话，松开后我就会回答你"
+                description="按住下方按钮说话，松开后可以先回放，再点发送"
                 isCompact
               />
             ) : (
