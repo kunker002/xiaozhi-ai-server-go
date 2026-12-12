@@ -32,6 +32,7 @@ type Server struct {
 	web      fs.FS
 	upgrader websocket.Upgrader
 	kaggle   *kaggleManager
+	ssh      *sshManager
 }
 
 func New(cfg *config.Config, st *store.Store, sm *session.Manager, log *slog.Logger, web fs.FS) *Server {
@@ -43,6 +44,8 @@ func New(cfg *config.Config, st *store.Store, sm *session.Manager, log *slog.Log
 	}
 	s.kaggle = newKaggleManager(s)
 	s.kaggle.resume()
+	s.ssh = newSSHManager(s)
+	s.ssh.resume()
 	return s
 }
 
@@ -90,6 +93,12 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/kaggle/start", s.handleStartKaggle)
 	api.HandleFunc("POST /api/kaggle/stop", s.handleStopKaggle)
 	api.HandleFunc("POST /api/kaggle/reset", s.handleResetKaggle)
+	api.HandleFunc("GET /api/ssh-speech", s.handleGetSSHSpeech)
+	api.HandleFunc("PUT /api/ssh-speech", s.handleSaveSSHSpeech)
+	api.HandleFunc("POST /api/ssh-speech/test", s.handleTestSSHSpeech)
+	api.HandleFunc("POST /api/ssh-speech/start", s.handleStartSSHSpeech)
+	api.HandleFunc("POST /api/ssh-speech/stop", s.handleStopSSHSpeech)
+	api.HandleFunc("POST /api/ssh-speech/reset", s.handleResetSSHSpeech)
 	api.HandleFunc("GET /api/users", s.handleListUsers)
 	api.HandleFunc("POST /api/users", s.handleSaveUser)
 	api.HandleFunc("PUT /api/users/{id}", s.handleSaveUser)

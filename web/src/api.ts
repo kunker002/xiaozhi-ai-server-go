@@ -238,6 +238,46 @@ export type KaggleView = {
   quota_error?: string;
 }
 
+export type SSHSpeechSettings = {
+  host: string;
+  port: number;
+  user: string;
+  auth_type: 'password' | 'key';
+  password: string;
+  private_key: string;
+  passphrase: string;
+  host_key?: string;
+  ngrok_token: string;
+  ngrok_domain: string;
+  dir: string;
+  python: string;
+  service_port: number;
+  gpus: string;
+  hf_endpoint: string;
+  pip_index_url: string;
+  asr_engine: string;
+  asr_model: string;
+  tts_engine: string;
+  tts_model: string;
+  model_dtype: string;
+  max_hours: number;
+  apply_to_default_agent: boolean;
+};
+
+export type SSHSpeechState = {
+  phase: KagglePhase;
+  message?: string;
+  host?: string;
+  public_url?: string;
+  started_at?: string;
+  ready_at?: string;
+  updated_at?: string;
+};
+
+export type SSHSpeechView = {settings: SSHSpeechSettings; state: SSHSpeechState; logs: string[]};
+
+export type SSHTestResult = {ok: boolean; error?: string; info?: string; host_key?: string; host_key_changed?: boolean};
+
 export const api = {
   login: (username: string, password: string) =>
     request<{token: string; username: string}>('POST', '/api/login', {username, password}),
@@ -279,6 +319,13 @@ export const api = {
   startKaggle: () => request<KaggleState>('POST', '/api/kaggle/start'),
   stopKaggle: () => request<KaggleState>('POST', '/api/kaggle/stop'),
   resetKaggle: () => request<KaggleState>('POST', '/api/kaggle/reset'),
+  sshSpeech: () => request<SSHSpeechView>('GET', '/api/ssh-speech'),
+  saveSSHSpeech: (s: SSHSpeechSettings) => request<SSHSpeechSettings>('PUT', '/api/ssh-speech', s),
+  testSSHSpeech: (s: SSHSpeechSettings, trustNewHostKey = false) =>
+    request<SSHTestResult>('POST', '/api/ssh-speech/test', {...s, trust_new_host_key: trustNewHostKey}),
+  startSSHSpeech: () => request<SSHSpeechState>('POST', '/api/ssh-speech/start'),
+  stopSSHSpeech: () => request<SSHSpeechState>('POST', '/api/ssh-speech/stop'),
+  resetSSHSpeech: () => request<SSHSpeechState>('POST', '/api/ssh-speech/reset'),
   importMCPServers: (config: unknown) => request<{imported: number}>('POST', '/api/mcp-servers/import', config),
   testClient: (deviceId: string) =>
     request<TestClient>('GET', `/api/test-client?device_id=${encodeURIComponent(deviceId)}`),

@@ -54,6 +54,14 @@ export const WaveIcon = (p: P) => (
   </Base>
 );
 
+export const ServerIcon = (p: P) => (
+  <Base {...p}>
+    <rect x="3.5" y="4" width="17" height="7" rx="2" />
+    <rect x="3.5" y="13" width="17" height="7" rx="2" />
+    <path d="M7 7.5h.01M7 16.5h.01" />
+  </Base>
+);
+
 export const DeviceIcon = (p: P) => (
   <Base {...p}>
     <rect x="6" y="2.5" width="12" height="19" rx="3" />

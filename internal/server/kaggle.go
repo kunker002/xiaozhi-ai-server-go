@@ -4,10 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -15,7 +13,6 @@ import (
 
 	kagglenb "github.com/kunker002/xiaozhi-ai-server-go/deploy/kaggle"
 	"github.com/kunker002/xiaozhi-ai-server-go/internal/kaggle"
-	"github.com/kunker002/xiaozhi-ai-server-go/internal/store"
 )
 
 // Kaggle speech service: the console stores Kaggle / ngrok credentials, pushes the speech
@@ -409,23 +406,7 @@ func (m *kaggleManager) check(ctx context.Context, gen int, failures *int) bool 
 }
 
 func (m *kaggleManager) checkHealth(ctx context.Context, publicURL string) error {
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(publicURL, "/v1")+"/health", nil)
-	resp, err := m.health.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	// the gateway answers before the models are loaded; it is ready once ok is true
-	var h struct {
-		OK bool `json:"ok"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&h); err != nil || !h.OK {
-		return errors.New("模型还在加载")
-	}
-	return nil
+	return speechHealth(ctx, m.health, publicURL)
 }
 
 // finalLogs reads the stored log of a finished session once.
@@ -513,64 +494,17 @@ func (m *kaggleManager) applyProviders(publicURL string) error {
 	if err != nil {
 		return err
 	}
-	asrModel := s.ASRModel
-	if asrModel == "" {
-		asrModel = s.ASREngine
-	}
-	ttsModel := s.TTSModel
-	if ttsModel == "" {
-		ttsModel = s.TTSEngine
-	}
-	voice := "default"
-	if s.TTSEngine == "qwen3" {
-		voice = "Vivian"
-		if strings.Contains(strings.ToLower(s.TTSModel), "base") {
-			voice = ""
-		}
-	}
-	upsert := func(id int64, kind, name string, cfg map[string]any) (int64, error) {
-		p := &store.Provider{Kind: kind, Name: name, Type: "openai", Config: cfg}
-		if id != 0 {
-			if old, err := m.srv.store.GetProvider(id); err == nil && old.Kind == kind {
-				p.ID = old.ID
-				p.Name = old.Name
-			}
-		}
-		if err := m.srv.store.SaveProvider(p); err != nil {
-			return 0, err
-		}
-		return p.ID, nil
-	}
-	asrID, err := upsert(s.ASRProviderID, "asr", "Kaggle 语音识别", map[string]any{
-		"base_url": publicURL, "api_key": s.ServiceKey, "model": asrModel, "language": "auto",
-	})
-	if err != nil {
-		return err
-	}
-	ttsID, err := upsert(s.TTSProviderID, "tts", "Kaggle 语音合成", map[string]any{
-		"base_url": publicURL, "api_key": s.ServiceKey, "model": ttsModel, "voice": voice,
-		"response_format": "pcm", "sample_rate": 24000,
+	asrID, ttsID, err := m.srv.applySpeechProviders(speechProviders{
+		ASRID: s.ASRProviderID, TTSID: s.TTSProviderID, ASRName: "Kaggle 语音识别", TTSName: "Kaggle 语音合成",
+		URL: publicURL, Key: s.ServiceKey, ASREngine: s.ASREngine, ASRModel: s.ASRModel,
+		TTSEngine: s.TTSEngine, TTSModel: s.TTSModel, ApplyToDefaultAgent: s.ApplyToDefaultAgent,
 	})
 	if err != nil {
 		return err
 	}
 	if asrID != s.ASRProviderID || ttsID != s.TTSProviderID {
 		s.ASRProviderID, s.TTSProviderID = asrID, ttsID
-		if err := m.srv.store.SetSetting(kaggleSettingsKey, s); err != nil {
-			return err
-		}
-	}
-	if s.ApplyToDefaultAgent {
-		a, err := m.srv.store.DefaultAgent()
-		if err != nil {
-			return err
-		}
-		if a.ASRID != asrID || a.TTSID != ttsID {
-			a.ASRID, a.TTSID, a.Voice = asrID, ttsID, ""
-			if err := m.srv.store.SaveAgent(a); err != nil {
-				return err
-			}
-		}
+		return m.srv.store.SetSetting(kaggleSettingsKey, s)
 	}
 	return nil
 }

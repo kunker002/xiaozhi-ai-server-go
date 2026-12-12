@@ -1,0 +1,323 @@
+"""Runs the xiaozhi speech service (ASR + TTS) on your own GPU server and exposes it through ngrok.
+
+The xiaozhi console uploads this file, speech_server.py and config.json into one directory over
+SSH and starts it in the background:
+
+    setsid nohup python3 xiaozhi_speech.py > launcher.log 2>&1 < /dev/null &
+
+It can also be run by hand: copy the three files to the server, edit config.json and run
+`python3 xiaozhi_speech.py`. config.json looks like:
+
+    {"ngrok_token": "...", "ngrok_domain": "", "api_key": "a long random string",
+     "config": {"ASR_ENGINE": "sensevoice", "TTS_ENGINE": "cosyvoice", ...}}
+
+Everything (virtualenvs, models, logs) stays in this directory. Touch the file `shutdown` here
+(or POST /admin/shutdown with the API key) to stop it.
+
+Stage 1 only needs the standard library: it creates venv-gateway (for the gateway, ngrok and
+the Hugging Face downloader) and re-runs this script with it. Stage 2 then does what the Kaggle
+notebook does: start the gateway and the tunnel first, install a virtualenv per engine, download
+the models, start the ASR / TTS workers and keep running.
+"""
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WORK = HERE
+AUTO = json.load(open(os.path.join(HERE, "config.json"), encoding="utf-8"))
+
+# ===== defaults; config.json "config" overrides them =====
+ASR_ENGINE = "sensevoice"  # sensevoice | qwen3 | firered | whisper
+ASR_MODEL = ""
+TTS_ENGINE = "cosyvoice"   # cosyvoice | qwen3
+TTS_MODEL = ""
+MODEL_DTYPE = "float16"    # Qwen3 models; use bfloat16 on Ampere or newer (A10, 3090, 4090, A100 ...)
+VOICE_DIR = ""
+DEFAULT_VOICE = ""
+TTS_LANGUAGE = "Auto"
+MAX_HOURS = 0              # 0 = run until stopped
+PORT = 18000               # gateway; ASR worker PORT+1, TTS worker PORT+2 (all on 127.0.0.1)
+GPUS = ""                  # e.g. "0" or "0,1"; empty = all GPUs
+HF_ENDPOINT = ""           # e.g. https://hf-mirror.com where huggingface.co is unreachable
+PIP_INDEX_URL = ""         # e.g. https://pypi.tuna.tsinghua.edu.cn/simple
+globals().update(AUTO.get("config", {}))
+
+NGROK_AUTHTOKEN = AUTO.get("ngrok_token", "")
+NGROK_DOMAIN = AUTO.get("ngrok_domain", "")
+API_KEY = AUTO.get("api_key", "")
+BASE_PY = os.environ.get("XZ_BASE_PY") or sys.executable  # the python whose torch the venvs reuse
+SHUTDOWN = os.path.join(WORK, "shutdown")
+
+
+def say(*a):
+    print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+
+def sh(cmd, env=None):
+    say("$", cmd[:200])
+    r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, env=env)
+    out = "\n".join(l for l in (r.stdout + r.stderr).splitlines()
+                    if "dependency resolver" not in l and "which is incompatible" not in l)
+    if r.returncode != 0:
+        print(out[-4000:], flush=True)
+        raise RuntimeError(f"命令失败: {cmd[:160]}")
+    return out
+
+
+def pip_env():
+    env = dict(os.environ, PIP_DISABLE_PIP_VERSION_CHECK="1")
+    if PIP_INDEX_URL:
+        env["PIP_INDEX_URL"] = PIP_INDEX_URL
+        env["UV_INDEX_URL"] = PIP_INDEX_URL
+    return env
+
+
+def make_venv(path):
+    """A virtualenv on top of BASE_PY that sees its packages (above all a CUDA build of torch)."""
+    if os.path.exists(f"{path}/bin/python"):
+        return
+    if shutil.which("uv"):
+        sh(f'uv venv -q --seed --system-site-packages -p "{BASE_PY}" "{path}"')
+        return
+    try:
+        sh(f'"{BASE_PY}" -m venv --system-site-packages "{path}"')
+    except RuntimeError:
+        shutil.rmtree(path, ignore_errors=True)
+        say("python 自带的 venv 不可用（Ubuntu 上通常是缺 python3-venv），改用 uv 创建")
+        sh(f'"{BASE_PY}" -m pip install -q --user uv || "{BASE_PY}" -m pip install -q --user --break-system-packages uv',
+           env=pip_env())
+        uv = os.path.expanduser("~/.local/bin/uv")
+        sh(f'"{uv}" venv -q --seed --system-site-packages -p "{BASE_PY}" "{path}"')
+
+
+def stage1():
+    say("小智语音服务启动，目录", WORK)
+    say("python", sys.version.split()[0], BASE_PY)
+    if sys.version_info < (3, 9):
+        raise SystemExit("需要 Python 3.9 或更高版本，请在平台里把 Python 路径改成更新的解释器")
+    if not NGROK_AUTHTOKEN:
+        raise SystemExit("config.json 里缺少 ngrok_token")
+    gw = os.path.join(WORK, "venv-gateway")
+    make_venv(gw)
+    sh(f'"{gw}/bin/python" -m pip install -q httpx fastapi uvicorn python-multipart huggingface_hub pyngrok requests',
+       env=pip_env())
+    os.execve(f"{gw}/bin/python", [f"{gw}/bin/python", os.path.abspath(__file__)],
+              dict(os.environ, XZ_STAGE="2", XZ_BASE_PY=BASE_PY))
+
+
+# ---------------------------------------------------------------- stage 2
+
+procs = {}
+SETUP_DONE = False
+
+
+def gpu_ids():
+    if GPUS:
+        return [g.strip() for g in str(GPUS).split(",") if g.strip()]
+    try:
+        out = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True).stdout
+    except FileNotFoundError:
+        return []
+    return [str(i) for i, l in enumerate(out.splitlines()) if l.startswith("GPU ")]
+
+
+def start(role, py, port, env):
+    log = f"{WORK}/{role}.log"
+    procs[role] = (subprocess.Popen([py, "-m", "uvicorn", "speech_server:app", "--host", "127.0.0.1", "--port", str(port)],
+                                    cwd=WORK, env=dict(env, ROLE=role), stdout=open(log, "w"),
+                                    stderr=subprocess.STDOUT), log)
+
+
+def tail(role, n=3000):
+    return open(procs[role][1], encoding="utf-8", errors="replace").read()[-n:]
+
+
+def wait(role, port, minutes=20):
+    import requests
+    for _ in range(minutes * 30):
+        if procs[role][0].poll() is not None:
+            print(tail(role, 6000), flush=True)
+            raise RuntimeError(f"{role} 启动失败，见上面的日志")
+        try:
+            if requests.get(f"http://127.0.0.1:{port}/health", timeout=2).status_code == 200:
+                say(f"✓ {role} ready")
+                return
+        except Exception:
+            pass
+        time.sleep(2)
+    raise RuntimeError(f"{role} 启动超时")
+
+
+def cleanup():
+    try:
+        from pyngrok import ngrok
+        ngrok.kill()
+    except Exception:
+        pass
+    for p, _ in procs.values():
+        if p.poll() is None:
+            p.terminate()
+
+
+def watch_stop():
+    # while installing / loading, a stop request ends everything at once (pip included)
+    while not SETUP_DONE:
+        if os.path.exists(SHUTDOWN):
+            say("收到停止请求，正在退出")
+            cleanup()
+            time.sleep(1)
+            os.killpg(os.getpgid(0), signal.SIGTERM)
+            os._exit(0)
+        time.sleep(2)
+
+
+def stage2():
+    global SETUP_DONE, ASR_MODEL, TTS_MODEL
+    import requests
+    assert ASR_ENGINE in ("sensevoice", "qwen3", "firered", "whisper"), ASR_ENGINE
+    assert TTS_ENGINE in ("cosyvoice", "qwen3"), TTS_ENGINE
+    if HF_ENDPOINT:
+        os.environ["HF_ENDPOINT"] = HF_ENDPOINT
+    os.environ.setdefault("HF_HOME", os.path.join(WORK, "hf-cache"))
+
+    gpus = gpu_ids()
+    if not gpus:
+        raise SystemExit("没有找到 NVIDIA GPU（nvidia-smi 不可用），这台服务器跑不了语音模型")
+    say("GPU:", gpus)
+    # ASR and TTS each get their own card when there are two
+    asr_gpu, tts_gpu = (gpus[1], gpus[0]) if len(gpus) > 1 else (gpus[0], gpus[0])
+
+    base_env = dict(os.environ, WORK=WORK, ASR_ENGINE=ASR_ENGINE, ASR_MODEL=ASR_MODEL, TTS_ENGINE=TTS_ENGINE,
+                    TTS_MODEL=TTS_MODEL, MODEL_DTYPE=MODEL_DTYPE, VOICE_DIR=VOICE_DIR, DEFAULT_VOICE=DEFAULT_VOICE,
+                    TTS_LANGUAGE=TTS_LANGUAGE, PYTHONUNBUFFERED="1", ASR_DEVICE="cuda:0", TTS_DEVICE="cuda:0",
+                    ASR_URL=f"http://127.0.0.1:{PORT + 1}", TTS_URL=f"http://127.0.0.1:{PORT + 2}")
+
+    # gateway and tunnel first, so the console gets the URL and can stop us while we install
+    start("gateway", sys.executable, PORT, dict(base_env, API_KEY=API_KEY))
+    wait("gateway", PORT, minutes=2)
+    from pyngrok import ngrok, conf
+    conf.get_default().auth_token = NGROK_AUTHTOKEN
+    conf.get_default().monitor_thread = False
+    os.makedirs(os.path.join(WORK, "bin"), exist_ok=True)
+    conf.get_default().ngrok_path = os.path.join(WORK, "bin", "ngrok")
+    opts = {"domain": NGROK_DOMAIN} if NGROK_DOMAIN else {}
+    tunnel = ngrok.connect(PORT, "http", **opts)
+    base_url = tunnel.public_url.replace("http://", "https://") + "/v1"
+    print(f"XIAOZHI_PUBLIC_URL={base_url}", flush=True)  # the console reads this line
+    threading.Thread(target=watch_stop, daemon=True).start()
+
+    # one virtualenv per engine; torch comes from BASE_PY when it has a CUDA build
+    has_torch = subprocess.run([BASE_PY, "-c", "import torch, torchaudio; assert torch.cuda.is_available()"],
+                               capture_output=True).returncode == 0
+    say("复用", BASE_PY, "里的 PyTorch" if has_torch else "，它没有可用的 CUDA PyTorch，将在虚拟环境里安装")
+    common = "fastapi uvicorn python-multipart soundfile librosa" + ("" if has_torch else " torch torchaudio")
+    cosy = ('"transformers==4.51.3" "conformer==0.3.2" HyperPyYAML hydra-core omegaconf lightning '
+            'x-transformers wetext inflect openai-whisper pyworld modelscope diffusers onnxruntime-gpu')
+    install = {
+        "asr-sensevoice": "funasr",
+        "asr-whisper": "faster-whisper",
+        "asr-qwen3": "qwen-asr",
+        "asr-firered": '"transformers==4.51.3" cn2an kaldiio kaldi_native_fbank sentencepiece textgrid peft',
+        "tts-cosyvoice": cosy,
+        "tts-qwen3": "qwen-tts",
+    }
+    check = {
+        "asr-sensevoice": "import funasr",
+        "asr-whisper": "import faster_whisper",
+        "asr-qwen3": "import qwen_asr",
+        "asr-firered": f"import sys; sys.path.insert(0, '{WORK}/FireRedASR2S'); import fireredasr2s.fireredasr2",
+        "tts-cosyvoice": f"import sys; sys.path[:0] = ['{WORK}/CosyVoice', '{WORK}/CosyVoice/third_party/Matcha-TTS']; "
+                         "from cosyvoice.cli.cosyvoice import AutoModel",
+        "tts-qwen3": "import qwen_tts",
+    }
+    if (ASR_ENGINE == "firered" or TTS_ENGINE == "cosyvoice") and not shutil.which("git"):
+        raise SystemExit("需要 git（apt install git），用来下载 CosyVoice / FireRedASR2 的代码")
+    if ASR_ENGINE == "firered" and not os.path.isdir(f"{WORK}/FireRedASR2S"):
+        sh(f"git clone -q --depth 1 https://github.com/FireRedTeam/FireRedASR2S.git {WORK}/FireRedASR2S")
+    if TTS_ENGINE == "cosyvoice" and not os.path.isdir(f"{WORK}/CosyVoice"):
+        sh(f"git clone -q --depth 1 --recursive https://github.com/FunAudioLLM/CosyVoice.git {WORK}/CosyVoice")
+
+    py = {}
+    for env in (f"asr-{ASR_ENGINE}", f"tts-{TTS_ENGINE}"):
+        venv = f"{WORK}/venv-{env}"
+        make_venv(venv)
+        vpy = f"{venv}/bin/python"
+        stamp = f"{venv}/.xiaozhi-installed"
+        if not os.path.exists(stamp):  # installing again on every start takes minutes
+            extra = f'"{vpy}" -m pip uninstall -y -q onnxruntime 2>/dev/null; ' if env == "tts-cosyvoice" else ""
+            sh(f'{extra}"{vpy}" -m pip install -q {common} {install[env]}', env=pip_env())
+        line = sh(f'"{vpy}" -c "{check[env]}; import torch, transformers; '
+                  f'print(\'{env} OK, torch\', torch.__version__, \'cuda\', torch.cuda.is_available(), '
+                  f'\'transformers\', transformers.__version__)"').strip().splitlines()[-1]
+        say(line)
+        open(stamp, "w").close()
+        py[env.split("-")[0]] = vpy
+
+    # models that must sit in a local directory; the others download when the worker starts
+    from huggingface_hub import snapshot_download
+    asr_defaults = {"sensevoice": "FunAudioLLM/SenseVoiceSmall", "qwen3": "Qwen/Qwen3-ASR-1.7B",
+                    "firered": "FireRedTeam/FireRedASR2-AED", "whisper": "large-v3-turbo"}
+    tts_defaults = {"cosyvoice": "FunAudioLLM/CosyVoice2-0.5B", "qwen3": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"}
+    ASR_MODEL = ASR_MODEL or asr_defaults[ASR_ENGINE]
+    TTS_MODEL = TTS_MODEL or tts_defaults[TTS_ENGINE]
+
+    def fetch(repo):
+        d = f"{WORK}/models/{repo.split('/')[-1]}"
+        snapshot_download(repo, local_dir=d)
+        say("✓", repo, "->", d)
+    if ASR_ENGINE == "firered":
+        fetch(ASR_MODEL)
+        fetch("FireRedTeam/FireRedPunc")
+    if TTS_ENGINE == "cosyvoice":
+        fetch(TTS_MODEL)
+    say("ASR:", ASR_MODEL, "GPU", asr_gpu, "| TTS:", TTS_MODEL, "GPU", tts_gpu)
+
+    base_env.update(ASR_MODEL=ASR_MODEL, TTS_MODEL=TTS_MODEL)
+    start("asr", py["asr"], PORT + 1, dict(base_env, CUDA_VISIBLE_DEVICES=asr_gpu))
+    start("tts", py["tts"], PORT + 2, dict(base_env, CUDA_VISIBLE_DEVICES=tts_gpu))
+    for role, port in (("asr", PORT + 1), ("tts", PORT + 2)):
+        wait(role, port)
+    say(requests.get(f"http://127.0.0.1:{PORT}/health").json())
+    say("服务已就绪:", base_url)
+
+    SETUP_DONE = True  # from here the loop below handles stop requests
+    start_t = last = time.time()
+    while not MAX_HOURS or time.time() - start_t < float(MAX_HOURS) * 3600:
+        if os.path.exists(SHUTDOWN):
+            say("收到停止请求")
+            break
+        dead = [r for r, (p, _) in procs.items() if p.poll() is not None]
+        if dead:
+            for r in dead:
+                print(f"{r} 意外退出：\n", tail(r, 5000), flush=True)
+            raise SystemExit(1)
+        time.sleep(5)
+        if time.time() - last > 600:
+            last = time.time()
+            say(f"已运行 {(time.time() - start_t) / 3600:.1f} 小时 | {base_url}")
+            for r in ("asr", "tts"):
+                print("".join(open(procs[r][1], errors="replace").readlines()[-3:]), flush=True)
+
+
+def main():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    if os.environ.get("XZ_STAGE") != "2":
+        if os.path.exists(SHUTDOWN):
+            os.remove(SHUTDOWN)
+        stage1()
+        return
+    try:
+        stage2()
+    finally:
+        cleanup()
+        say("已停止")
+
+
+if __name__ == "__main__":
+    main()
