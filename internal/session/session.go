@@ -698,7 +698,51 @@ func (s *Session) execTool(ctx context.Context, c llm.ToolCall) (string, error) 
 
 // ---- speech output ----
 
-// speakLoop synthesizes each sentence and streams it to the device in real time.
+// ttsChunk is one step of synthesized speech: a passage start, audio, or a passage end.
+type ttsChunk struct {
+	text       string
+	start, end bool
+	pcm        []int16
+}
+
+// synthesize turns passages into audio chunks at the output sample rate, as fast as the TTS allows.
+func (s *Session) synthesize(ctx context.Context, in <-chan string, out chan<- ttsChunk) {
+	defer close(out)
+	put := func(c ttsChunk) error {
+		select {
+		case out <- c:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	for text := range in {
+		if ctx.Err() != nil {
+			continue // drain
+		}
+		if put(ttsChunk{text: text, start: true}) != nil || s.p.tts == nil {
+			continue
+		}
+		start := time.Now()
+		srcRate := s.p.tts.SampleRate()
+		err := s.p.tts.Synthesize(ctx, text, s.p.agent.Voice, func(pcm []int16) error {
+			if len(pcm) == 0 {
+				return nil
+			}
+			return put(ttsChunk{pcm: audio.Resample(pcm, srcRate, s.outRate)})
+		})
+		if err != nil {
+			if ctx.Err() == nil {
+				s.log.Error("tts", "err", err, "text", text)
+			}
+			continue
+		}
+		s.log.Debug("tts", "text", text, "took", time.Since(start).Round(time.Millisecond))
+		put(ttsChunk{text: text, end: true})
+	}
+}
+
+// speakLoop synthesizes each passage and streams it to the device in real time.
 func (s *Session) speakLoop(ctx context.Context, in <-chan string) {
 	var enc *audio.OpusEncoder
 	if s.outFormat == "opus" {
@@ -762,34 +806,38 @@ func (s *Session) speakLoop(ctx context.Context, in <-chan string) {
 		return nil
 	}
 
-	for sentence := range in {
-		if ctx.Err() != nil {
+	// Synthesis runs ahead of playback: while one passage is being streamed in
+	// real time, the next ones are already being synthesized, so there is no
+	// silent gap waiting for the TTS between passages.
+	chunks := make(chan ttsChunk, 4096)
+	go s.synthesize(ctx, in, chunks)
+
+	broken := false
+	for c := range chunks {
+		if ctx.Err() != nil || broken {
 			continue // drain
 		}
-		s.sendTTSState("sentence_start", sentence)
-		if s.p.tts == nil {
-			continue
-		}
-		start := time.Now()
-		srcRate := s.p.tts.SampleRate()
-		err := s.p.tts.Synthesize(ctx, sentence, s.p.agent.Voice, func(pcm []int16) error {
-			return emit(audio.Resample(pcm, srcRate, s.outRate), false)
-		})
-		if err == nil {
-			err = emit(nil, true)
+		var err error
+		switch {
+		case c.start:
+			s.sendTTSState("sentence_start", c.text)
+		case c.pcm != nil:
+			err = emit(c.pcm, false)
+		case c.end:
+			s.sendTTSState("sentence_end", c.text)
 		}
 		if err != nil {
 			if ctx.Err() == nil {
-				s.log.Error("tts", "err", err, "text", sentence)
+				s.log.Error("send audio", "err", err)
 			}
-			if enc != nil {
-				enc.Reset()
-			}
-			pcmCarry = nil
-			continue
+			broken = true
 		}
-		s.log.Debug("tts", "text", sentence, "took", time.Since(start).Round(time.Millisecond))
-		s.sendTTSState("sentence_end", sentence)
+	}
+	// Passages are joined without padding; only the very end flushes the last partial frame.
+	if ctx.Err() == nil && !broken {
+		if err := emit(nil, true); err != nil {
+			s.log.Error("send audio", "err", err)
+		}
 	}
 	// Wait until the device has (approximately) played everything before "stop".
 	if wait := time.Until(playEnd); wait > 0 && ctx.Err() == nil {
