@@ -7,7 +7,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {Button} from '@astryxdesign/core/Button';
 import {Banner} from '@astryxdesign/core/Banner';
-import {api, errorMessage, setToken} from '../api';
+import {ApiError, api, errorMessage, setToken, setUserToken, userApi} from '../api';
 
 export function LoginPage({onLogin}: {onLogin: () => void}) {
   const [username, setUsername] = useState('admin');
@@ -23,6 +23,20 @@ export function LoginPage({onLogin}: {onLogin: () => void}) {
       setToken(res.token);
       onLogin();
     } catch (e) {
+      // Accounts from 用户管理 are app users, not console admins: send them to the talk page.
+      if (e instanceof ApiError && e.status === 401) {
+        try {
+          const res = await userApi.login(username.trim(), password);
+          setUserToken(res.token);
+          location.assign('/talk');
+          return;
+        } catch (ue) {
+          if (ue instanceof ApiError && ue.status !== 401) {
+            setError(errorMessage(ue));
+            return;
+          }
+        }
+      }
       setError(errorMessage(e));
     } finally {
       setLoading(false);
@@ -49,6 +63,9 @@ export function LoginPage({onLogin}: {onLogin: () => void}) {
             hasAutoFocus
           />
           <Button label="登录" variant="primary" isLoading={loading} onClick={submit} width="100%" />
+          <Text type="supporting" color="secondary">
+            「用户管理」中创建的账号用于手机语音对讲，登录后会自动进入对讲页面（也可直接打开 /talk）。
+          </Text>
         </VStack>
       </Card>
     </Center>
