@@ -15,17 +15,32 @@ import {HistoryPage} from './pages/History';
 import {PlaygroundPage} from './pages/Playground';
 import {UsersPage} from './pages/Users';
 import {TalkApp} from './pages/Talk';
+import {
+  AgentIcon,
+  DashboardIcon,
+  DeviceIcon,
+  HistoryIcon,
+  LogoMark,
+  ModelIcon,
+  PlayIcon,
+  PlugIcon,
+  UsersIcon,
+  WaveIcon,
+} from './navIcons';
 
-const NAV = [
-  {href: '/', label: '概览', icon: 'info'},
-  {href: '/agents', label: '智能体', icon: 'wrench'},
-  {href: '/models', label: '模型配置', icon: 'viewColumns'},
-  {href: '/mcp', label: 'MCP 服务', icon: 'externalLink'},
-  {href: '/kaggle', label: 'Kaggle 语音', icon: 'microphone'},
-  {href: '/devices', label: '设备管理', icon: 'menu'},
-  {href: '/users', label: '用户管理', icon: 'check'},
-  {href: '/history', label: '聊天记录', icon: 'clock'},
-  {href: '/playground', label: '在线测试', icon: 'microphone'},
+const WORKSPACE = [
+  {href: '/', label: '概览', icon: DashboardIcon},
+  {href: '/agents', label: '智能体', icon: AgentIcon},
+  {href: '/models', label: '模型配置', icon: ModelIcon},
+  {href: '/mcp', label: 'MCP 服务', icon: PlugIcon},
+  {href: '/kaggle', label: 'Kaggle 语音', icon: WaveIcon},
+] as const;
+
+const OPERATIONS = [
+  {href: '/devices', label: '设备管理', icon: DeviceIcon},
+  {href: '/users', label: '用户管理', icon: UsersIcon},
+  {href: '/history', label: '聊天记录', icon: HistoryIcon},
+  {href: '/playground', label: '在线测试', icon: PlayIcon},
 ] as const;
 
 export function App() {
@@ -49,7 +64,7 @@ function Console() {
 
   const sideNav = (
     <SideNav
-      header={<SideNavHeading heading="小智 AI" subheading="Go 服务控制台" headingHref="/" />}
+      header={<SideNavHeading icon={<LogoMark />} heading="小智 AI" subheading="Go 服务控制台" headingHref="/" />}
       footer={
         <Button
           label="退出登录"
@@ -61,8 +76,19 @@ function Console() {
           }}
         />
       }>
-      <SideNavSection title="管理" isHeaderHidden>
-        {NAV.map(item => (
+      <SideNavSection title="工作台">
+        {WORKSPACE.map(item => (
+          <SideNavItem
+            key={item.href}
+            label={item.label}
+            href={item.href}
+            icon={item.icon}
+            isSelected={isSelected(item.href)}
+          />
+        ))}
+      </SideNavSection>
+      <SideNavSection title="运营">
+        {OPERATIONS.map(item => (
           <SideNavItem
             key={item.href}
             label={item.label}
