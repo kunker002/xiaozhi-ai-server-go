@@ -21,7 +21,7 @@ import {useToast} from '@astryxdesign/core/Toast';
 import {api, errorMessage, formatTime, type KagglePhase, type KaggleSettings, type KaggleView} from '../api';
 import {Page} from '../Page';
 
-const PHASE: Record<KagglePhase, {label: string; dot: 'success' | 'warning' | 'error' | 'neutral'}> = {
+export const PHASE: Record<KagglePhase, {label: string; dot: 'success' | 'warning' | 'error' | 'neutral'}> = {
   idle: {label: '未启动', dot: 'neutral'},
   pushing: {label: '上传中', dot: 'warning'},
   queued: {label: '排队中', dot: 'warning'},
@@ -32,23 +32,23 @@ const PHASE: Record<KagglePhase, {label: string; dot: 'success' | 'warning' | 'e
   error: {label: '出错', dot: 'error'},
 };
 
-const ASR_OPTIONS = [
+export const ASR_OPTIONS = [
   {value: 'sensevoice', label: 'SenseVoice（最快，中/粤/英/日/韩）'},
   {value: 'qwen3', label: 'Qwen3-ASR（30 种语言、22 种方言）'},
   {value: 'firered', label: 'FireRedASR2（普通话最准，带标点）'},
   {value: 'whisper', label: 'Whisper large-v3-turbo（多语言）'},
 ];
-const TTS_OPTIONS = [
+export const TTS_OPTIONS = [
   {value: 'cosyvoice', label: 'CosyVoice（真流式，首包快）'},
   {value: 'qwen3', label: 'Qwen3-TTS（9 个内置音色，支持语气指令）'},
 ];
-const ASR_MODEL_HINT: Record<string, string> = {
+export const ASR_MODEL_HINT: Record<string, string> = {
   sensevoice: '默认 FunAudioLLM/SenseVoiceSmall',
   qwen3: '默认 Qwen/Qwen3-ASR-1.7B，想更快可填 Qwen/Qwen3-ASR-0.6B',
   firered: '默认 FireRedTeam/FireRedASR2-AED',
   whisper: '默认 large-v3-turbo',
 };
-const TTS_MODEL_HINT: Record<string, string> = {
+export const TTS_MODEL_HINT: Record<string, string> = {
   cosyvoice: '默认 FunAudioLLM/CosyVoice2-0.5B，也可填 FunAudioLLM/Fun-CosyVoice3-0.5B-2512',
   qwen3: '默认 Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice，想更快可填 0.6B-CustomVoice',
 };
