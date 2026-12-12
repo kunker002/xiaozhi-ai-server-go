@@ -155,6 +155,19 @@ def uv_from_index():
     return os.path.join(WORK, "bin", "uv")
 
 
+def apt_install(pkgs):
+    """As root on Debian / Ubuntu, install system packages; False when that is not possible."""
+    if os.geteuid() != 0 or not shutil.which("apt-get"):
+        return False
+    env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
+    p = " ".join(pkgs)
+    try:
+        sh(f"apt-get install -y -q {p} || (apt-get update -q && apt-get install -y -q {p})", env=env)
+        return True
+    except RuntimeError:
+        return False
+
+
 def apt_install_venv():
     """As root on Debian / Ubuntu, install the missing venv module (python3.X-venv)."""
     if os.geteuid() != 0 or not shutil.which("apt-get"):
@@ -163,13 +176,7 @@ def apt_install_venv():
     if BASE_PY != sys.executable:  # stage 2 runs from venv-gateway; ask the base python
         ver = subprocess.run([BASE_PY, "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
                              capture_output=True, text=True).stdout.strip() or ver
-    env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
-    try:
-        sh(f"apt-get install -y -q python{ver}-venv python3-pip || "
-           f"(apt-get update -q && apt-get install -y -q python{ver}-venv python3-pip)", env=env)
-        return True
-    except RuntimeError:
-        return False
+    return apt_install([f"python{ver}-venv", "python3-pip"])
 
 
 def make_venv(path):
@@ -208,7 +215,7 @@ def stage1():
         raise SystemExit("config.json 里缺少 ngrok_token")
     gw = os.path.join(WORK, "venv-gateway")
     make_venv(gw)
-    sh(f'"{gw}/bin/python" -m pip install -q httpx fastapi uvicorn python-multipart huggingface_hub pyngrok requests',
+    sh(f'"{gw}/bin/python" -m pip install -q httpx fastapi uvicorn python-multipart numpy huggingface_hub pyngrok requests',
        env=pip_env())
     os.execve(f"{gw}/bin/python", [f"{gw}/bin/python", os.path.abspath(__file__)],
               dict(os.environ, XZ_STAGE="2", XZ_BASE_PY=BASE_PY))
@@ -316,12 +323,39 @@ def stage2():
     threading.Thread(target=watch_stop, daemon=True).start()
 
     # one virtualenv per engine; torch comes from BASE_PY when it has a CUDA build
+    # A bare server python has no torch: install one CUDA build of torch into venv-torch and let
+    # every engine venv see it through a .pth file, instead of downloading ~3 GB per engine.
     has_torch = subprocess.run([BASE_PY, "-c", "import torch, torchaudio; assert torch.cuda.is_available()"],
                                capture_output=True).returncode == 0
-    say("复用", BASE_PY, "里的 PyTorch" if has_torch else "，它没有可用的 CUDA PyTorch，将在虚拟环境里安装")
-    common = "fastapi uvicorn python-multipart soundfile librosa" + ("" if has_torch else " torch torchaudio")
+    torch_site = ""
+    if has_torch:
+        say("复用", BASE_PY, "里的 PyTorch")
+    else:
+        say(BASE_PY, "没有可用的 CUDA PyTorch，安装到", f"{WORK}/venv-torch（约 3 GB，只装一次）")
+        tv = f"{WORK}/venv-torch"
+        make_venv(tv)
+        if not os.path.exists(f"{tv}/.xiaozhi-installed"):
+            # torchaudio 2.9+ moved audio loading to torchcodec, which CosyVoice does not use yet
+            sh(f'"{tv}/bin/python" -m pip install -q "torch==2.6.0" "torchaudio==2.6.0" numpy', env=pip_env())
+            open(f"{tv}/.xiaozhi-installed", "w").close()
+        torch_site = subprocess.run([f"{tv}/bin/python", "-c", "import torch, os; print(os.path.dirname(os.path.dirname(torch.__file__)))"],
+                                    capture_output=True, text=True, check=True).stdout.strip()
+        say(sh(f'"{tv}/bin/python" -c "import torch; print(\'torch\', torch.__version__, \'cuda\', torch.cuda.is_available())"').strip())
+
+    # system packages a bare image may lack: git for the CosyVoice / FireRedASR2 code, ffmpeg to decode
+    # non-wav audio
+    need = []
+    if (ASR_ENGINE == "firered" or TTS_ENGINE == "cosyvoice") and not shutil.which("git"):
+        need.append("git")
+    if not shutil.which("ffmpeg"):
+        need.append("ffmpeg")
+    if need and not apt_install(need) and "git" in need:
+        raise SystemExit("需要 git（apt install git），用来下载 CosyVoice / FireRedASR2 的代码")
+
+    common = "fastapi uvicorn python-multipart numpy soundfile librosa huggingface_hub"
     cosy = ('"transformers==4.51.3" "conformer==0.3.2" HyperPyYAML hydra-core omegaconf lightning '
-            'x-transformers wetext inflect openai-whisper pyworld modelscope diffusers onnxruntime-gpu')
+            'x-transformers wetext inflect openai-whisper pyworld modelscope diffusers onnxruntime-gpu '
+            'onnx matplotlib networkx protobuf pyarrow rich gdown wget')
     install = {
         "asr-sensevoice": "funasr",
         "asr-whisper": "faster-whisper",
@@ -339,28 +373,36 @@ def stage2():
                          "from cosyvoice.cli.cosyvoice import AutoModel",
         "tts-qwen3": "import qwen_tts",
     }
-    if (ASR_ENGINE == "firered" or TTS_ENGINE == "cosyvoice") and not shutil.which("git"):
-        raise SystemExit("需要 git（apt install git），用来下载 CosyVoice / FireRedASR2 的代码")
     if ASR_ENGINE == "firered" and not os.path.isdir(f"{WORK}/FireRedASR2S"):
         sh(f"git clone -q --depth 1 https://github.com/FireRedTeam/FireRedASR2S.git {WORK}/FireRedASR2S")
     if TTS_ENGINE == "cosyvoice" and not os.path.isdir(f"{WORK}/CosyVoice"):
         sh(f"git clone -q --depth 1 --recursive https://github.com/FunAudioLLM/CosyVoice.git {WORK}/CosyVoice")
 
-    py = {}
+    py, lib_path = {}, {}
     for env in (f"asr-{ASR_ENGINE}", f"tts-{TTS_ENGINE}"):
         venv = f"{WORK}/venv-{env}"
         make_venv(venv)
         vpy = f"{venv}/bin/python"
+        if torch_site:
+            site = subprocess.run([vpy, "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
+                                  capture_output=True, text=True, check=True).stdout.strip()
+            with open(os.path.join(site, "xiaozhi_torch.pth"), "w") as f:
+                f.write(torch_site + "\n")
         stamp = f"{venv}/.xiaozhi-installed"
         if not os.path.exists(stamp):  # installing again on every start takes minutes
             extra = f'"{vpy}" -m pip uninstall -y -q onnxruntime 2>/dev/null; ' if env == "tts-cosyvoice" else ""
             sh(f'{extra}"{vpy}" -m pip install -q {common} {install[env]}', env=pip_env())
-        line = sh(f'"{vpy}" -c "{check[env]}; import torch, transformers; '
-                  f'print(\'{env} OK, torch\', torch.__version__, \'cuda\', torch.cuda.is_available(), '
-                  f'\'transformers\', transformers.__version__)"').strip().splitlines()[-1]
+        line = sh(f'"{vpy}" -c "{check[env]}; import torch; '
+                  f'print(\'{env} OK, torch\', torch.__version__, \'cuda\', torch.cuda.is_available())"').strip().splitlines()[-1]
         say(line)
         open(stamp, "w").close()
         py[env.split("-")[0]] = vpy
+        # CUDA libraries that pip wheels ship (cuDNN, cuBLAS ...): ctranslate2 (faster-whisper) and
+        # onnxruntime-gpu look for them on the library path
+        import glob
+        sites = [l for l in sh(f'"{vpy}" -c "import sys; print(chr(10).join(sys.path))"').splitlines() if l.endswith("-packages")]
+        libs = sorted({d for site in sites for d in glob.glob(f"{site}/nvidia/*/lib")})
+        lib_path[env.split("-")[0]] = ":".join(libs + [p for p in [os.environ.get("LD_LIBRARY_PATH", "")] if p])
 
     # models that must sit in a local directory; the others download when the worker starts
     from huggingface_hub import snapshot_download
@@ -382,8 +424,8 @@ def stage2():
     say("ASR:", ASR_MODEL, "GPU", asr_gpu, "| TTS:", TTS_MODEL, "GPU", tts_gpu)
 
     base_env.update(ASR_MODEL=ASR_MODEL, TTS_MODEL=TTS_MODEL)
-    start("asr", py["asr"], PORT + 1, dict(base_env, CUDA_VISIBLE_DEVICES=asr_gpu))
-    start("tts", py["tts"], PORT + 2, dict(base_env, CUDA_VISIBLE_DEVICES=tts_gpu))
+    start("asr", py["asr"], PORT + 1, dict(base_env, CUDA_VISIBLE_DEVICES=asr_gpu, LD_LIBRARY_PATH=lib_path["asr"]))
+    start("tts", py["tts"], PORT + 2, dict(base_env, CUDA_VISIBLE_DEVICES=tts_gpu, LD_LIBRARY_PATH=lib_path["tts"]))
     for role, port in (("asr", PORT + 1), ("tts", PORT + 2)):
         wait(role, port)
     say(requests.get(f"http://127.0.0.1:{PORT}/health").json())
