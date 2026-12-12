@@ -153,6 +153,8 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
   const [mode, setMode] = useState<Mode>('ptt');
   const [listening, setListening] = useState(false);
   const [holding, setHolding] = useState(false);
+  // Read by window listeners, which would otherwise see a stale `holding`.
+  const holdingRef = useRef(false);
   // Recorded push-to-talk clip waiting to be reviewed and sent.
   const [clip, setClip] = useState<Int16Array | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -257,7 +259,22 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
   };
 
   const pressStart = () => {
+    if (holdingRef.current) return;
+    holdingRef.current = true;
     setHolding(true);
+    // End only when the finger actually lifts, wherever it is by then. A finger
+    // that drifts makes the browser cancel the pointer (to scroll), so listen on
+    // the window for the real release instead of the button's pointerup/cancel.
+    const release = (e: Event) => {
+      if (e.type === 'touchend' && (e as TouchEvent).touches.length > 0) return;
+      window.removeEventListener('pointerup', release);
+      window.removeEventListener('touchend', release);
+      window.removeEventListener('touchcancel', release);
+      pressEnd();
+    };
+    window.addEventListener('pointerup', release);
+    window.addEventListener('touchend', release);
+    window.addEventListener('touchcancel', release);
     setClip(null);
     setPlaying(false);
     client.current?.unlockAudio();
@@ -268,7 +285,8 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
     });
   };
   const pressEnd = () => {
-    if (!holding) return;
+    if (!holdingRef.current) return;
+    holdingRef.current = false;
     setHolding(false);
     const pcm = client.current?.recordStop();
     if (!pcm) return;
@@ -436,16 +454,16 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
             size="lg"
             width="100%"
             elevation="low"
+            // No scrolling, text selection or iOS callout while the finger is down.
+            style={{touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none', WebkitTouchCallout: 'none'}}
             onPointerDown={e => {
+              if (e.pointerType === 'mouse' && e.button !== 0) return;
               e.preventDefault();
-              e.currentTarget.setPointerCapture(e.pointerId);
               pressStart();
             }}
-            onPointerUp={pressEnd}
-            onPointerCancel={pressEnd}
             onContextMenu={e => e.preventDefault()}
             onKeyDown={e => {
-              if ((e.key === ' ' || e.key === 'Enter') && !e.repeat && !holding) pressStart();
+              if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) pressStart();
             }}
             onKeyUp={e => {
               if (e.key === ' ' || e.key === 'Enter') pressEnd();
