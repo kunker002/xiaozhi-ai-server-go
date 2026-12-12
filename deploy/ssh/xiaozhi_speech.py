@@ -179,7 +179,7 @@ def apt_install_venv():
     return apt_install([f"python{ver}-venv", "python3-pip"])
 
 
-def make_venv(path):
+def _create_venv(path):
     """A virtualenv on top of BASE_PY that sees its packages (above all a CUDA build of torch)."""
     if os.path.exists(f"{path}/bin/python"):
         if subprocess.run([f"{path}/bin/python", "-m", "pip", "--version"], capture_output=True).returncode == 0:
@@ -204,6 +204,16 @@ def make_venv(path):
     say("改用 uv 创建虚拟环境")
     uv = get_uv()
     sh(f'"{uv}" venv -q --seed --system-site-packages -p "{BASE_PY}" "{path}"')
+
+
+def make_venv(path):
+    """_create_venv, then a current pip: Ubuntu's venv seeds pip 22, whose resolver backtracks into
+    ancient releases (requests 2.0 ...) that no longer build."""
+    _create_venv(path)
+    mark = f"{path}/.pip-upgraded"
+    if not os.path.exists(mark):
+        sh(f'"{path}/bin/python" -m pip install -q -U "pip>=24" setuptools wheel', env=pip_env())
+        open(mark, "w").close()
 
 
 def stage1():
@@ -349,13 +359,26 @@ def stage2():
         need.append("git")
     if not shutil.which("ffmpeg"):
         need.append("ffmpeg")
+    if TTS_ENGINE == "cosyvoice":  # pyworld has no wheels: it is compiled against the python headers
+        ver, inc = subprocess.run([BASE_PY, "-c", "import sys, sysconfig; print('%d.%d' % sys.version_info[:2]); "
+                                   "print(sysconfig.get_paths()['include'])"],
+                                  capture_output=True, text=True).stdout.split()[:2]
+        if not shutil.which("g++"):
+            need.append("build-essential")
+        if not os.path.exists(os.path.join(inc, "Python.h")):
+            need.append(f"python{ver}-dev")
     if need and not apt_install(need) and "git" in need:
         raise SystemExit("需要 git（apt install git），用来下载 CosyVoice / FireRedASR2 的代码")
 
     common = "fastapi uvicorn python-multipart numpy soundfile librosa huggingface_hub"
-    cosy = ('"transformers==4.51.3" "conformer==0.3.2" HyperPyYAML hydra-core omegaconf lightning '
-            'x-transformers wetext inflect openai-whisper pyworld modelscope diffusers onnxruntime-gpu '
-            'onnx matplotlib networkx protobuf pyarrow rich gdown wget')
+    # CosyVoice's requirements.txt without torch / tensorrt / deepspeed / the web UI; versions pinned
+    # as it pins them so pip does not have to search, except where its pins have no wheels for newer
+    # pythons or CUDA 12 (onnxruntime-gpu, pyworld, numpy, pyarrow, matplotlib, protobuf)
+    cosy = ('"transformers==4.51.3" "conformer==0.3.2" "diffusers==0.29.0" "gdown==5.1.0" "hydra-core==1.3.2" '
+            '"HyperPyYAML==1.2.3" "inflect==7.3.1" "lightning==2.2.4" "modelscope==1.20.0" "omegaconf==2.3.0" '
+            '"openai-whisper>=20250625" "wetext==0.0.4" "x-transformers==2.11.24" "wget==3.2" "rich==13.7.1" '
+            '"networkx==3.1" "onnx==1.16.0" "requests>=2.31" "protobuf>=4.25,<6" "onnxruntime-gpu>=1.19" '
+            'pyworld pyarrow matplotlib')
     install = {
         "asr-sensevoice": "funasr",
         "asr-whisper": "faster-whisper",
