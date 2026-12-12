@@ -6,7 +6,13 @@ import (
 	"unicode/utf8"
 )
 
-// Splitter cuts streamed LLM text into speakable sentences.
+// Splitter cuts streamed LLM text into passages for TTS.
+//
+// Every TTS request starts fresh, so cutting at each comma or short sentence
+// makes the reply sound choppy: the intonation resets and small gaps appear
+// between requests. Only the first passage is kept short so speech starts
+// quickly; after that, sentences are grouped into longer passages that end on
+// a sentence end or paragraph break.
 type Splitter struct {
 	buf   strings.Builder
 	first bool
@@ -14,21 +20,37 @@ type Splitter struct {
 
 func NewSplitter() *Splitter { return &Splitter{first: true} }
 
-var hardStops = "。！？；!?;\n…~"
-var softStops = "，,、：:"
+const (
+	sentenceEnds = "。！？!?"
+	softStops    = "，,、：:；;…~"
+	// First passage: end at the first sentence end, or at a comma once it is long.
+	firstMinRunes     = 6
+	firstSoftMinRunes = 24
+	// Later passages: group sentences until at least this many characters.
+	passageMinRunes = 60
+	// A paragraph break ends a passage once it has this many characters.
+	paragraphMinRunes = 16
+	// Never let a passage grow past this; cut at the next stop of any kind.
+	passageMaxRunes = 160
+)
 
-// Push adds text and returns the sentences completed by it.
+// Push adds text and returns the passages completed by it.
 func (s *Splitter) Push(text string) []string {
 	var out []string
 	for _, r := range text {
 		s.buf.WriteRune(r)
-		cur := s.buf.String()
-		n := utf8.RuneCountInString(cur)
-		hard := strings.ContainsRune(hardStops, r)
-		// The first sentence is cut early at a comma so speech starts sooner.
-		soft := strings.ContainsRune(softStops, r) && (s.first && n >= 6 || n >= 40)
-		if (hard && n >= 2) || soft {
-			if t := CleanForSpeech(cur); t != "" {
+		n := utf8.RuneCountInString(s.buf.String())
+		end := strings.ContainsRune(sentenceEnds, r)
+		soft := strings.ContainsRune(softStops, r)
+		var cut bool
+		if s.first {
+			cut = end && n >= firstMinRunes || (soft || r == '\n') && n >= firstSoftMinRunes
+		} else {
+			cut = end && n >= passageMinRunes || r == '\n' && n >= paragraphMinRunes ||
+				(end || soft || r == '\n') && n >= passageMaxRunes
+		}
+		if cut {
+			if t := CleanForSpeech(s.buf.String()); t != "" {
 				out = append(out, t)
 				s.first = false
 			}
@@ -57,7 +79,9 @@ func CleanForSpeech(s string) string {
 		}
 		b.WriteRune(r)
 	}
-	t := strings.TrimSpace(b.String())
+	// Line breaks inside a passage become pauses the TTS can read naturally.
+	t := strings.TrimSpace(strings.NewReplacer("\r\n", "，", "\n", "，").Replace(b.String()))
+	t = strings.Trim(t, "，")
 	// Drop fragments made only of punctuation.
 	for _, r := range t {
 		if unicode.IsLetter(r) || unicode.IsNumber(r) {

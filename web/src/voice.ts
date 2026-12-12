@@ -291,7 +291,9 @@ export class VoiceClient {
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.connect(ctx.destination);
-    const at = Math.max(ctx.currentTime + 0.05, this.playHead);
+    // Starting fresh or after an underrun: keep a small cushion so later frames
+    // arriving with network jitter still join without a gap.
+    const at = this.playHead > ctx.currentTime ? this.playHead : ctx.currentTime + 0.15;
     src.start(at);
     this.playHead = at + buf.duration;
     this.sources.add(src);
