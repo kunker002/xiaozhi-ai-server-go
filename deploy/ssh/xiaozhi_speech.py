@@ -78,22 +78,125 @@ def pip_env():
     return env
 
 
+def find_uv():
+    for p in (shutil.which("uv"), os.path.join(WORK, "bin", "uv"), os.path.expanduser("~/.local/bin/uv"),
+              os.path.expanduser("~/.cargo/bin/uv")):
+        if p and os.path.exists(p):
+            return p
+    return ""
+
+
+def download(url, dest):
+    import urllib.request
+    say("下载", url)
+    with urllib.request.urlopen(url, timeout=120) as r, open(dest, "wb") as f:
+        shutil.copyfileobj(r, f)
+
+
+def get_uv():
+    """uv makes virtualenvs without python3-venv or pip; fetch it if it is missing."""
+    uv = find_uv()
+    if uv:
+        return uv
+    os.makedirs(os.path.join(WORK, "bin"), exist_ok=True)
+    # 1. pip, if this python has it (honours the pip mirror)
+    try:
+        sh(f'"{BASE_PY}" -m pip --version')
+        sh(f'"{BASE_PY}" -m pip install -q --target "{WORK}/bin/uv-pkg" uv', env=pip_env())
+        for cand in (f"{WORK}/bin/uv-pkg/bin/uv",):
+            if os.path.exists(cand):
+                return cand
+    except RuntimeError:
+        pass
+    # 2. the uv wheel straight from the package index (the pip mirror when set): it holds the binary
+    try:
+        return uv_from_index()
+    except Exception as e:
+        say("从软件源下载 uv 失败:", e)
+    # 3. the official standalone installer, into WORK/bin
+    try:
+        download("https://astral.sh/uv/install.sh", f"{WORK}/bin/uv-install.sh")
+        sh(f'UV_UNMANAGED_INSTALL="{WORK}/bin" sh "{WORK}/bin/uv-install.sh" -q')
+        if os.path.exists(f"{WORK}/bin/uv"):
+            return f"{WORK}/bin/uv"
+    except Exception as e:
+        say("下载 uv 安装脚本失败:", e)
+    # 4. bootstrap pip with get-pip.py, then install uv with it
+    download("https://bootstrap.pypa.io/get-pip.py", f"{WORK}/bin/get-pip.py")
+    sh(f'"{BASE_PY}" "{WORK}/bin/get-pip.py" -q --target "{WORK}/bin/pip-pkg"', env=pip_env())
+    sh(f'PYTHONPATH="{WORK}/bin/pip-pkg" "{BASE_PY}" -m pip install -q --target "{WORK}/bin/uv-pkg" uv', env=pip_env())
+    return f"{WORK}/bin/uv-pkg/bin/uv"
+
+
+def uv_from_index():
+    import platform, re, urllib.parse, urllib.request, zipfile
+    index = (PIP_INDEX_URL or "https://pypi.org/simple").rstrip("/") + "/uv/"
+    say("查找 uv:", index)
+    html = urllib.request.urlopen(index, timeout=60).read().decode("utf-8", "replace")
+    machine = platform.machine()  # x86_64 | aarch64
+    links = [urllib.parse.urljoin(index, h) for h in re.findall(r'href="([^"]+)"', html)]
+    wheels = [l for l in links if re.search(r"/uv-[^/]*manylinux[^/]*" + re.escape(machine) + r"[^/]*\.whl", l)]
+    if not wheels:
+        raise RuntimeError(f"没有 {machine} 的 uv 安装包")
+    dest = os.path.join(WORK, "bin", "uv.whl")
+    url = wheels[-1]  # the index lists files oldest first
+    download(url, dest)
+    want = urllib.parse.urldefrag(url)[1].partition("sha256=")[2]
+    if want:
+        import hashlib
+        if hashlib.sha256(open(dest, "rb").read()).hexdigest() != want:
+            raise RuntimeError("uv 安装包校验失败")
+    with zipfile.ZipFile(dest) as z:
+        name = next(n for n in z.namelist() if n.endswith(".data/scripts/uv"))
+        with z.open(name) as src, open(os.path.join(WORK, "bin", "uv"), "wb") as out:
+            shutil.copyfileobj(src, out)
+    os.chmod(os.path.join(WORK, "bin", "uv"), 0o755)
+    os.remove(dest)
+    return os.path.join(WORK, "bin", "uv")
+
+
+def apt_install_venv():
+    """As root on Debian / Ubuntu, install the missing venv module (python3.X-venv)."""
+    if os.geteuid() != 0 or not shutil.which("apt-get"):
+        return False
+    ver = f"{sys.version_info.major}.{sys.version_info.minor}"
+    if BASE_PY != sys.executable:  # stage 2 runs from venv-gateway; ask the base python
+        ver = subprocess.run([BASE_PY, "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
+                             capture_output=True, text=True).stdout.strip() or ver
+    env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
+    try:
+        sh(f"apt-get install -y -q python{ver}-venv python3-pip || "
+           f"(apt-get update -q && apt-get install -y -q python{ver}-venv python3-pip)", env=env)
+        return True
+    except RuntimeError:
+        return False
+
+
 def make_venv(path):
     """A virtualenv on top of BASE_PY that sees its packages (above all a CUDA build of torch)."""
     if os.path.exists(f"{path}/bin/python"):
-        return
-    if shutil.which("uv"):
-        sh(f'uv venv -q --seed --system-site-packages -p "{BASE_PY}" "{path}"')
+        if subprocess.run([f"{path}/bin/python", "-m", "pip", "--version"], capture_output=True).returncode == 0:
+            return
+        shutil.rmtree(path, ignore_errors=True)  # left half-made by an earlier failed run
+    uv = find_uv()
+    if uv:
+        sh(f'"{uv}" venv -q --seed --system-site-packages -p "{BASE_PY}" "{path}"')
         return
     try:
         sh(f'"{BASE_PY}" -m venv --system-site-packages "{path}"')
+        return
     except RuntimeError:
         shutil.rmtree(path, ignore_errors=True)
-        say("python 自带的 venv 不可用（Ubuntu 上通常是缺 python3-venv），改用 uv 创建")
-        sh(f'"{BASE_PY}" -m pip install -q --user uv || "{BASE_PY}" -m pip install -q --user --break-system-packages uv',
-           env=pip_env())
-        uv = os.path.expanduser("~/.local/bin/uv")
-        sh(f'"{uv}" venv -q --seed --system-site-packages -p "{BASE_PY}" "{path}"')
+    say("python 自带的 venv 不可用（Ubuntu 上通常是缺 python3-venv）")
+    if apt_install_venv():
+        try:
+            sh(f'"{BASE_PY}" -m venv --system-site-packages "{path}"')
+            return
+        except RuntimeError:
+            shutil.rmtree(path, ignore_errors=True)
+    say("改用 uv 创建虚拟环境")
+    uv = get_uv()
+    sh(f'"{uv}" venv -q --seed --system-site-packages -p "{BASE_PY}" "{path}"')
 
 
 def stage1():
