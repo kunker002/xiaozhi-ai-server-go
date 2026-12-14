@@ -107,3 +107,9 @@ export function LogoMark() {
     </svg>
   );
 }
+
+export const PulseIcon = (p: P) => (
+  <Base {...p}>
+    <path d="M3 12h4l2.5-6 5 12L17 12h4" />
+  </Base>
+);

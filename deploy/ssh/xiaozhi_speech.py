@@ -46,6 +46,7 @@ PORT = 18000               # gateway; ASR worker PORT+1, TTS worker PORT+2 (all 
 GPUS = ""                  # e.g. "0" or "0,1"; empty = all GPUs
 HF_ENDPOINT = ""           # e.g. https://hf-mirror.com where huggingface.co is unreachable
 PIP_INDEX_URL = ""         # e.g. https://pypi.tuna.tsinghua.edu.cn/simple
+METRICS_INTERVAL = 10      # seconds between resource samples written to metrics.jsonl; 0 = off
 globals().update(AUTO.get("config", {}))
 
 NGROK_AUTHTOKEN = AUTO.get("ngrok_token", "")
@@ -234,6 +235,7 @@ def stage1():
 # ---------------------------------------------------------------- stage 2
 
 procs = {}
+meta = {}  # role -> {"engine", "model", "gpu"} for the resource samples
 SETUP_DONE = False
 
 
@@ -247,8 +249,9 @@ def gpu_ids():
     return [str(i) for i, l in enumerate(out.splitlines()) if l.startswith("GPU ")]
 
 
-def start(role, py, port, env):
+def start(role, py, port, env, engine="", model=""):
     log = f"{WORK}/{role}.log"
+    meta[role] = {"engine": engine, "model": model, "gpu": env.get("CUDA_VISIBLE_DEVICES", "")}
     procs[role] = (subprocess.Popen([py, "-m", "uvicorn", "speech_server:app", "--host", "127.0.0.1", "--port", str(port)],
                                     cwd=WORK, env=dict(env, ROLE=role), stdout=open(log, "w"),
                                     stderr=subprocess.STDOUT), log)
@@ -340,7 +343,7 @@ def stage2():
                     ASR_URL=f"http://127.0.0.1:{PORT + 1}", TTS_URL=f"http://127.0.0.1:{PORT + 2}")
 
     # gateway and tunnel first, so the console gets the URL and can stop us while we install
-    start("gateway", sys.executable, PORT, dict(base_env, API_KEY=API_KEY))
+    start("gateway", sys.executable, PORT, dict(base_env, API_KEY=API_KEY), "gateway", "网关")
     wait("gateway", PORT, minutes=2)
     from pyngrok import ngrok, conf
     conf.get_default().auth_token = NGROK_AUTHTOKEN
@@ -468,8 +471,10 @@ def stage2():
     say("ASR:", ASR_MODEL, "GPU", asr_gpu, "| TTS:", TTS_MODEL, "GPU", tts_gpu)
 
     base_env.update(ASR_MODEL=ASR_MODEL, TTS_MODEL=TTS_MODEL)
-    start("asr", py["asr"], PORT + 1, dict(base_env, CUDA_VISIBLE_DEVICES=asr_gpu, LD_LIBRARY_PATH=lib_path["asr"]))
-    start("tts", py["tts"], PORT + 2, dict(base_env, CUDA_VISIBLE_DEVICES=tts_gpu, LD_LIBRARY_PATH=lib_path["tts"]))
+    start("asr", py["asr"], PORT + 1, dict(base_env, CUDA_VISIBLE_DEVICES=asr_gpu, LD_LIBRARY_PATH=lib_path["asr"]),
+          ASR_ENGINE, ASR_MODEL)
+    start("tts", py["tts"], PORT + 2, dict(base_env, CUDA_VISIBLE_DEVICES=tts_gpu, LD_LIBRARY_PATH=lib_path["tts"]),
+          TTS_ENGINE, TTS_MODEL)
     for role, port in (("asr", PORT + 1), ("tts", PORT + 2)):
         wait(role, port)
     say(requests.get(f"http://127.0.0.1:{PORT}/health").json())
@@ -493,9 +498,192 @@ def stage2():
             for r in ("asr", "tts"):
                 print("".join(open(procs[r][1], errors="replace").readlines()[-3:]), flush=True)
 
+# ---------------------------------------------------------------- resource samples
+# A background thread appends one JSON line per METRICS_INTERVAL to metrics.jsonl: the whole
+# server (CPU, memory, disk, network, every GPU) and each worker process tree (gateway, ASR,
+# TTS) with its model. The console reads new lines over SSH and keeps the history.
+
+METRICS = os.path.join(WORK, "metrics.jsonl")
+METRICS_MAX = 20 << 20  # rotate to metrics.jsonl.1 past 20 MB
+
+
+def _read(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def _cpu_ticks():
+    v = [int(x) for x in _read("/proc/stat").split("\n", 1)[0].split()[1:9]]
+    return (sum(v), v[3] + v[4]) if len(v) >= 5 else (0, 0)
+
+
+def _proc_table():
+    """pid -> (ppid, cpu ticks, rss KB) for every process we can see."""
+    page_kb = os.sysconf("SC_PAGE_SIZE") // 1024
+    out = {}
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        s = _read(f"/proc/{d}/stat")
+        r = s[s.rfind(")") + 2:].split()
+        if len(r) > 21:
+            out[int(d)] = (int(r[1]), int(r[11]) + int(r[12]), int(r[21]) * page_kb)
+    return out
+
+
+def _tree(table, root):
+    kids = {}
+    for pid, (ppid, _, _) in table.items():
+        kids.setdefault(ppid, []).append(pid)
+    seen, todo = [], [root]
+    while todo:
+        p = todo.pop()
+        if p in table and p not in seen:
+            seen.append(p)
+            todo.extend(kids.get(p, []))
+    return seen
+
+
+def _net_bytes():
+    rx = tx = 0
+    for line in _read("/proc/net/dev").splitlines()[2:]:
+        name, _, rest = line.partition(":")
+        f = rest.split()
+        if name.strip() != "lo" and len(f) >= 9:
+            rx, tx = rx + int(f[0]), tx + int(f[8])
+    return rx, tx
+
+
+def _smi(args, timeout=8):
+    try:
+        r = subprocess.run(["nvidia-smi", *args], capture_output=True, text=True, timeout=timeout)
+        return r.stdout if r.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def _num(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def _gpus():
+    out = []
+    for line in _smi(["--query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw",
+                      "--format=csv,noheader,nounits"]).splitlines():
+        f = [x.strip() for x in line.split(",")]
+        if len(f) >= 7:
+            out.append({"index": f[0], "name": f[1], "util": _num(f[2]), "mem_used": _num(f[3]),
+                        "mem_total": _num(f[4]), "temp": _num(f[5]), "power": _num(f[6])})
+    return out
+
+
+def _gpu_by_pid():
+    """pid -> [GPU MB, SM %]; empty when the driver hides processes (e.g. inside a container)."""
+    res = {}
+    for line in _smi(["--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"]).splitlines():
+        f = [x.strip() for x in line.split(",")]
+        if len(f) >= 2 and f[0].isdigit():
+            res.setdefault(int(f[0]), [0.0, None])[0] += _num(f[1]) or 0
+    if res:
+        for line in _smi(["pmon", "-c", "1", "-s", "u"]).splitlines():
+            f = line.split()
+            if line.startswith("#") or len(f) < 4 or not f[1].isdigit():
+                continue
+            sm = _num(f[3])
+            if sm is not None and int(f[1]) in res:
+                cur = res[int(f[1])]
+                cur[1] = (cur[1] or 0) + sm
+    return res
+
+
+def sample_loop():
+    every = float(METRICS_INTERVAL or 0)
+    if every <= 0:
+        return
+    every = max(every, 2)
+    ncpu = os.cpu_count() or 1
+    tck = os.sysconf("SC_CLK_TCK")
+    prev_t, prev_cpu, prev_net, prev_proc = time.time(), _cpu_ticks(), _net_bytes(), {}
+    time.sleep(every)
+    while True:
+        try:
+            t = time.time()
+            dt = max(t - prev_t, 0.001)
+            cpu, net = _cpu_ticks(), _net_bytes()
+            busy = (cpu[0] - prev_cpu[0]) - (cpu[1] - prev_cpu[1])
+            total = cpu[0] - prev_cpu[0]
+            mi = {}
+            for line in _read("/proc/meminfo").splitlines():
+                k, _, v = line.partition(":")
+                if v.split():
+                    mi[k] = int(v.split()[0]) / 1024
+            du = shutil.disk_usage(WORK)
+            host = {
+                "cpu": round(100 * busy / total, 1) if total > 0 else None, "ncpu": ncpu,
+                "load1": round(os.getloadavg()[0], 2),
+                "mem_used": round(mi.get("MemTotal", 0) - mi.get("MemAvailable", 0)),
+                "mem_total": round(mi.get("MemTotal", 0)),
+                "swap_used": round(mi.get("SwapTotal", 0) - mi.get("SwapFree", 0)),
+                "disk_used": round(du.used / 2 ** 30, 1), "disk_total": round(du.total / 2 ** 30, 1),
+                "net_rx": round((net[0] - prev_net[0]) / 1024 / dt, 1), "net_tx": round((net[1] - prev_net[1]) / 1024 / dt, 1),
+            }
+            gpus = _gpus()
+            table = _proc_table()
+            by_pid = _gpu_by_pid() if gpus else {}
+            roles = {}
+            for role, (p, _) in list(procs.items()):
+                if p.poll() is not None:
+                    continue
+                pids = _tree(table, p.pid)
+                ticks = sum(table[x][1] for x in pids)
+                last = prev_proc.get(role)
+                m = meta.get(role, {})
+                r = {"engine": m.get("engine", ""), "model": m.get("model", ""), "gpu": m.get("gpu", ""),
+                     "pid": p.pid, "n": len(pids), "rss": round(sum(table[x][2] for x in pids) / 1024),
+                     "cpu": round(100 * (ticks - last[1]) / tck / (t - last[0]), 1) if last and last[2] == p.pid else None,
+                     "gpu_mem": None, "gpu_util": None, "gpu_src": ""}
+                prev_proc[role] = (t, ticks, p.pid)
+                mine = [by_pid[x] for x in pids if x in by_pid]
+                if mine:
+                    r["gpu_mem"] = round(sum(x[0] for x in mine))
+                    sms = [x[1] for x in mine if x[1] is not None]
+                    r["gpu_util"] = min(sum(sms), 100) if sms else None
+                    r["gpu_src"] = "process"
+                elif r["gpu"] and role != "gateway":
+                    # processes hidden from nvidia-smi: use the card when no other worker shares it
+                    shared = [x for x, mm in meta.items() if x != role and x != "gateway" and mm.get("gpu") == r["gpu"]
+                              and x in procs and procs[x][0].poll() is None]
+                    card = next((g for g in gpus if g["index"] == r["gpu"]), None)
+                    if card and not shared:
+                        r["gpu_mem"], r["gpu_util"], r["gpu_src"] = card["mem_used"], card["util"], "card"
+                roles[role] = r
+            rec = {"t": round(t, 1), "run": os.environ.get("XZ_RUN", ""),
+                   "stage": "running" if SETUP_DONE else "setup", "host": host, "gpus": gpus, "procs": roles}
+            if os.path.exists(METRICS) and os.path.getsize(METRICS) > METRICS_MAX:
+                os.replace(METRICS, METRICS + ".1")
+            with open(METRICS, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            prev_t, prev_cpu, prev_net = t, cpu, net
+        except Exception as e:  # never let monitoring take the service down
+            say("资源采样出错：", e)
+            prev_t = time.time()
+        time.sleep(max(every - (time.time() - prev_t), 1))
+
+
+def start_sampler():
+    threading.Thread(target=sample_loop, daemon=True).start()
+
 
 def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    os.environ.setdefault("XZ_RUN", str(int(time.time())))  # one id for both stages of this run
+    start_sampler()
     if os.environ.get("XZ_STAGE") != "2":
         if os.path.exists(SHUTDOWN):
             os.remove(SHUTDOWN)

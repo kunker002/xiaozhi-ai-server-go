@@ -278,6 +278,41 @@ export type SSHSpeechView = {settings: SSHSpeechSettings; state: SSHSpeechState;
 
 export type SSHTestResult = {ok: boolean; error?: string; info?: string; host_key?: string; host_key_changed?: boolean};
 
+export type N = number | null;
+
+export type MetricSample = {
+  t: number;
+  run: string;
+  stage: 'setup' | 'running';
+  host: {
+    cpu: N; ncpu: number; load1: number; mem_used: number; mem_total: number; swap_used: number;
+    disk_used: number; disk_total: number; net_rx: number; net_tx: number;
+  };
+  gpus: {index: string; name: string; util: N; mem_used: N; mem_total: N; temp: N; power: N}[] | null;
+  procs: Record<string, {
+    engine: string; model: string; gpu: string; pid: number; n: number; rss: number; cpu: N;
+    gpu_mem: N; gpu_util: N; gpu_src: '' | 'process' | 'card';
+  }> | null;
+};
+
+export type ModelSeries = {
+  key: string; role: string; engine: string; model: string; gpu: string;
+  cpu: N[]; rss: N[]; gpu_mem: N[]; gpu_util: N[];
+  summary: {
+    samples: number; seconds: number; first: number; last: number;
+    cpu_avg: N; cpu_max: N; rss_avg: N; rss_max: N; gpu_mem_avg: N; gpu_mem_max: N; gpu_util_avg: N; gpu_util_max: N;
+  };
+};
+
+export type MetricsView = {
+  host: string; from: number; to: number; step: number; latest: MetricSample | null; live: boolean;
+  t: number[]; cpu: N[]; mem: N[]; disk: N[];
+  gpus: {index: string; name: string; mem_total: number; util: N[]; mem: N[]}[];
+  models: ModelSeries[]; samples: number; interval: number;
+};
+
+export type MetricsRange = '1h' | '6h' | '24h' | '7d' | '30d';
+
 export const api = {
   login: (username: string, password: string) =>
     request<{token: string; username: string}>('POST', '/api/login', {username, password}),
@@ -326,6 +361,8 @@ export const api = {
   startSSHSpeech: () => request<SSHSpeechState>('POST', '/api/ssh-speech/start'),
   stopSSHSpeech: () => request<SSHSpeechState>('POST', '/api/ssh-speech/stop'),
   resetSSHSpeech: () => request<SSHSpeechState>('POST', '/api/ssh-speech/reset'),
+  sshMetrics: (range: MetricsRange) => request<MetricsView>('GET', `/api/ssh-speech/metrics?range=${range}`),
+  clearSSHMetrics: () => request<{ok: boolean}>('DELETE', '/api/ssh-speech/metrics'),
   importMCPServers: (config: unknown) => request<{imported: number}>('POST', '/api/mcp-servers/import', config),
   testClient: (deviceId: string) =>
     request<TestClient>('GET', `/api/test-client?device_id=${encodeURIComponent(deviceId)}`),

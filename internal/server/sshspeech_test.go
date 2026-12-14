@@ -128,6 +128,11 @@ func TestSSHSpeechService(t *testing.T) {
 if [ "$1" = "-c" ]; then echo "Python 3.12.1"; exit 0; fi
 echo "小智语音服务启动"
 echo "XIAOZHI_PUBLIC_URL=`+gw.URL+`/v1"
+t=$(date +%s)
+for d in 20 10 0; do
+  echo '{"t":'$((t-d))',"run":"1","stage":"running","host":{"cpu":40,"ncpu":8,"mem_used":4000,"mem_total":16000,"disk_used":50,"disk_total":100},"gpus":[{"index":"0","name":"T4","util":30,"mem_used":5000,"mem_total":15000}],"procs":{"asr":{"engine":"sensevoice","model":"iic/SenseVoiceSmall","gpu":"0","pid":1,"n":1,"rss":1200,"cpu":'$((d+5))',"gpu_mem":2000,"gpu_util":null},"tts":{"engine":"qwen3","model":"Qwen3-TTS","gpu":"0","pid":2,"n":2,"rss":3000,"cpu":80,"gpu_mem":3000,"gpu_util":25}}}' >> metrics.jsonl
+done
+printf '{"t":' >> metrics.jsonl
 while [ ! -e shutdown ]; do sleep 0.05; done
 echo "已停止"
 `), 0o755)
@@ -283,6 +288,22 @@ echo "已停止"
 	}
 	if code := call("POST", "/api/ssh-speech/start", tok, nil, nil); code != http.StatusBadRequest {
 		t.Fatalf("second start: %d", code)
+	}
+
+	// The resource samples the launcher writes are stored per model; the cut last line is not.
+	var mv metricsView
+	for i := 0; i < 100 && mv.Samples < 3; i++ {
+		mv = metricsView{}
+		call("GET", "/api/ssh-speech/metrics?range=1h", tok, nil, &mv)
+		time.Sleep(25 * time.Millisecond)
+	}
+	if mv.Samples != 3 || len(mv.Models) != 2 || mv.Models[0].Role != "asr" || mv.Models[1].Model != "Qwen3-TTS" ||
+		len(mv.GPUs) != 1 || mv.Latest == nil || !mv.Live || mv.Interval != 10 {
+		t.Fatalf("metrics: %+v", mv)
+	}
+	if sum := mv.Models[0].Summary; sum.Samples != 3 || *sum.CPUMax != 25 || *sum.CPUAvg != 15 || sum.Seconds != 20 ||
+		sum.GPUUtilAvg != nil || *sum.GPUMemMax != 2000 {
+		t.Fatalf("asr summary: %+v", sum)
 	}
 
 	if code := call("POST", "/api/ssh-speech/stop", tok, nil, nil); code != 200 {

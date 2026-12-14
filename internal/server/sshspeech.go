@@ -53,6 +53,12 @@ type sshManager struct {
 	logs   []string
 	cancel context.CancelFunc
 	gen    int
+
+	// where the next read of metrics.jsonl starts (-1: near the end)
+	metricsOff    int64
+	metricsHost   string
+	metricsDir    string
+	metricsPruned time.Time
 }
 
 func newSSHManager(s *Server) *sshManager {
@@ -61,6 +67,8 @@ func newSSHManager(s *Server) *sshManager {
 		health: &http.Client{Timeout: 10 * time.Second},
 		poll:   10 * time.Second,
 		state:  sshState{Phase: phaseIdle},
+
+		metricsOff: -1,
 	}
 	_ = s.store.GetSetting(sshStateKey, &m.state)
 	return m
@@ -277,6 +285,7 @@ func (m *sshManager) stop(ctx context.Context) error {
 	if out, err := c.Run(cctx, statusCmd(dir), nil); err == nil {
 		m.readStatus(gen, out)
 	}
+	m.ingestMetrics(cctx, c, &s)
 	m.updateFor(gen, func(st *sshState) { st.Phase, st.Message = phaseStopped, "已停止，GPU 已释放" })
 	return nil
 }
@@ -362,7 +371,11 @@ func (m *sshManager) check(ctx context.Context, gen int, failures *int) bool {
 			return "", err
 		}
 		defer c.Close()
-		return c.Run(cctx, statusCmd(sshdeploy.Quote(s.Dir)), nil)
+		out, err := c.Run(cctx, statusCmd(sshdeploy.Quote(s.Dir)), nil)
+		if err == nil {
+			m.ingestMetrics(cctx, c, &s)
+		}
+		return out, err
 	}()
 	if ctx.Err() != nil {
 		return false

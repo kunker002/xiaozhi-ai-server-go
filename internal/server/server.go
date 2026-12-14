@@ -99,6 +99,8 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/ssh-speech/start", s.handleStartSSHSpeech)
 	api.HandleFunc("POST /api/ssh-speech/stop", s.handleStopSSHSpeech)
 	api.HandleFunc("POST /api/ssh-speech/reset", s.handleResetSSHSpeech)
+	api.HandleFunc("GET /api/ssh-speech/metrics", s.handleSSHMetrics)
+	api.HandleFunc("DELETE /api/ssh-speech/metrics", s.handleClearSSHMetrics)
 	api.HandleFunc("GET /api/users", s.handleListUsers)
 	api.HandleFunc("POST /api/users", s.handleSaveUser)
 	api.HandleFunc("PUT /api/users/{id}", s.handleSaveUser)
