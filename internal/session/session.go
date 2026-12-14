@@ -608,6 +608,8 @@ func (s *Session) chat(ctx context.Context, text string, push func(string)) {
 			result, err := s.execTool(ctx, c)
 			if err != nil {
 				result = "error: " + err.Error()
+			} else {
+				s.emitToolCard(c.Function.Name, c.Function.Arguments, result)
 			}
 			s.log.Info("tool call", "name", c.Function.Name, "args", c.Function.Arguments, "result", truncate(result, 200))
 			msgs = append(msgs, llm.Message{Role: "tool", ToolCallID: c.ID, Content: result})
@@ -644,7 +646,8 @@ func (s *Session) loadHistory() {
 	if limit <= 0 {
 		return
 	}
-	msgs, err := s.m.store.ListMessages(s.deviceID, 0, limit)
+	// Fetch extra rows: tool cards are stored alongside but are not part of the dialogue.
+	msgs, err := s.m.store.ListMessages(s.deviceID, 0, limit*2)
 	if err != nil {
 		return
 	}
@@ -652,6 +655,9 @@ func (s *Session) loadHistory() {
 		if m.AgentID == s.p.agent.ID && (m.Role == "user" || m.Role == "assistant") {
 			s.dialogue = append(s.dialogue, llm.Message{Role: m.Role, Content: m.Content})
 		}
+	}
+	if len(s.dialogue) > limit {
+		s.dialogue = s.dialogue[len(s.dialogue)-limit:]
 	}
 	// A conversation must not start with an assistant turn.
 	for len(s.dialogue) > 0 && s.dialogue[0].Role != "user" {

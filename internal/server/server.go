@@ -87,6 +87,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/mcp-servers/test", s.handleTestMCPServer)
 	api.HandleFunc("POST /api/mcp-servers/import", s.handleImportMCPServers)
 	api.HandleFunc("GET /api/test-client", s.handleTestClient)
+	api.HandleFunc("POST /api/tool-refresh", s.handleToolRefresh)
 	api.HandleFunc("GET /api/kaggle", s.handleGetKaggle)
 	api.HandleFunc("PUT /api/kaggle", s.handleSaveKaggle)
 	api.HandleFunc("POST /api/kaggle/test", s.handleTestKaggle)
@@ -115,6 +116,7 @@ func (s *Server) Handler() http.Handler {
 	user.HandleFunc("GET /api/user/voice-client", s.handleUserVoiceClient)
 	user.HandleFunc("GET /api/user/messages", s.handleUserMessages)
 	user.HandleFunc("DELETE /api/user/messages", s.handleUserClearMessages)
+	user.HandleFunc("POST /api/user/tool-refresh", s.handleToolRefresh)
 	mux.Handle("/api/user/", s.requireUser(user))
 
 	// Web console (single-page app).

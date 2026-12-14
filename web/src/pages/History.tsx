@@ -9,6 +9,7 @@ import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {AlertDialog} from '@astryxdesign/core/AlertDialog';
 import {useToast} from '@astryxdesign/core/Toast';
 import {api, errorMessage, formatTime, type Device, type Message} from '../api';
+import {parseStoredCard, ToolCardMessage} from '../toolcards/ToolCardMessage';
 import {Page} from '../Page';
 
 const PAGE = 100;
@@ -68,6 +69,11 @@ export function HistoryPage() {
         </ChatSystemMessage>,
       );
       lastSession = m.session_id;
+    }
+    if (m.role === 'card') {
+      const card = parseStoredCard(m.content);
+      if (card) items.push(<ToolCardMessage key={m.id} card={card} refresh={api.refreshTool} name="小智" />);
+      continue;
     }
     items.push(
       <ChatMessage key={m.id} sender={m.role} name={m.role === 'assistant' ? '小智' : undefined}>

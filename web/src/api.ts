@@ -55,7 +55,7 @@ export type Message = {
   device_id: string;
   agent_id: number;
   session_id: string;
-  role: 'user' | 'assistant';
+  role: 'user' | 'assistant' | 'card';
   content: string;
   created_at: string;
 }
@@ -370,6 +370,7 @@ export const api = {
   saveUser: (u: UserInput) =>
     u.id ? request<User>('PUT', `/api/users/${u.id}`, u) : request<User>('POST', '/api/users', u),
   deleteUser: (id: number) => request<void>('DELETE', `/api/users/${id}`),
+  refreshTool: (tool: string, args: unknown) => request<{result: unknown}>('POST', '/api/tool-refresh', {tool, args}),
 };
 
 /** API for app users on the phone talk page. */
@@ -382,6 +383,8 @@ export const userApi = {
   voiceClient: () => userRequest<TestClient>('GET', '/api/user/voice-client'),
   messages: (before = 0, limit = 50) => userRequest<Message[]>('GET', `/api/user/messages?before=${before}&limit=${limit}`),
   clearMessages: () => userRequest<void>('DELETE', '/api/user/messages'),
+  refreshTool: (tool: string, args: unknown) =>
+    userRequest<{result: unknown}>('POST', '/api/user/tool-refresh', {tool, args}),
 };
 
 export function formatTime(iso: string): string {

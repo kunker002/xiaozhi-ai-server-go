@@ -26,9 +26,10 @@ import {
   ChatSystemMessage,
 } from '@astryxdesign/core/Chat';
 import {errorMessage, getUserToken, setUserToken, setUserUnauthorizedHandler, userApi, type User} from '../api';
-import {VoiceClient, type VoiceEvent} from '../voice';
+import {VoiceClient, type ToolCard, type VoiceEvent} from '../voice';
+import {parseStoredCard, ToolCardMessage} from '../toolcards/ToolCardMessage';
 
-type Line = {id: number; sender: 'user' | 'assistant' | 'system'; text: string};
+type Line = {id: number; sender: 'user' | 'assistant' | 'system' | 'card'; text: string; card?: ToolCard};
 type Mode = 'ptt' | 'handsfree' | 'text';
 
 let nextId = 1;
@@ -201,6 +202,9 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
         case 'emotion':
           setEmotion(e.emoji);
           break;
+        case 'card':
+          setLines(l => [...l, {id: nextId++, sender: 'card', text: '', card: e.card}]);
+          break;
         case 'listening':
           setListening(e.isListening);
           break;
@@ -223,9 +227,11 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
       .messages(0, 30)
       .then(list =>
         setLines(
-          list
-            .filter(m => m.role === 'user' || m.role === 'assistant')
-            .map(m => ({id: nextId++, sender: m.role, text: m.content})),
+          list.flatMap((m): Line[] => {
+            if (m.role === 'user' || m.role === 'assistant') return [{id: nextId++, sender: m.role, text: m.content}];
+            const card = m.role === 'card' ? parseStoredCard(m.content) : null;
+            return card ? [{id: nextId++, sender: 'card', text: '', card}] : [];
+          }),
         ),
       )
       .catch(() => {});
@@ -518,6 +524,8 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
                 {lines.map(l =>
                   l.sender === 'system' ? (
                     <ChatSystemMessage key={l.id}>{l.text}</ChatSystemMessage>
+                  ) : l.sender === 'card' ? (
+                    <ToolCardMessage key={l.id} card={l.card!} refresh={userApi.refreshTool} name={agentName} />
                   ) : (
                     <ChatMessage key={l.id} sender={l.sender} name={l.sender === 'assistant' ? agentName : undefined}>
                       <ChatMessageBubble>{l.text}</ChatMessageBubble>

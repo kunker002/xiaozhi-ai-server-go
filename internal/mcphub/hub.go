@@ -518,6 +518,48 @@ func (h *Hub) CallTool(ctx context.Context, name, args string) (string, error) {
 	return out, nil
 }
 
+// ToolMeta returns the display title of an external tool and whether its server marks it
+// read-only, so a client may re-run it (for example to refresh a dashboard).
+func (h *Hub) ToolMeta(name string) (title string, readOnly bool, ok bool) {
+	if h == nil {
+		return "", false, false
+	}
+	h.mu.Lock()
+	r, ok := h.routes[name]
+	h.mu.Unlock()
+	if !ok {
+		return "", false, false
+	}
+	r.c.mu.Lock()
+	defer r.c.mu.Unlock()
+	for _, t := range r.c.tools {
+		if t.Name != r.name {
+			continue
+		}
+		title = t.Title
+		if t.Annotations != nil {
+			if title == "" {
+				title = t.Annotations.Title
+			}
+			readOnly = t.Annotations.ReadOnlyHint
+		}
+		return title, readOnly, true
+	}
+	return "", false, true
+}
+
+// CallReadOnly runs an external tool only if its server marks it read-only.
+func (h *Hub) CallReadOnly(ctx context.Context, name, args string) (string, error) {
+	_, ro, ok := h.ToolMeta(name)
+	if !ok {
+		return "", errors.New("unknown tool " + name)
+	}
+	if !ro {
+		return "", errors.New("该工具不是只读工具，不能直接刷新")
+	}
+	return h.CallTool(ctx, name, args)
+}
+
 func resultText(res *mcp.CallToolResult) string {
 	var parts []string
 	for _, c := range res.Content {

@@ -20,10 +20,11 @@ import {
 } from '@astryxdesign/core/Chat';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {api, errorMessage} from '../api';
-import {VoiceClient, type VoiceEvent} from '../voice';
+import {VoiceClient, type ToolCard, type VoiceEvent} from '../voice';
+import {ToolCardMessage} from '../toolcards/ToolCardMessage';
 import {Page} from '../Page';
 
-type Line = {id: number; sender: 'user' | 'assistant' | 'system'; text: string};
+type Line = {id: number; sender: 'user' | 'assistant' | 'system' | 'card'; text: string; card?: ToolCard};
 
 let nextId = 1;
 
@@ -74,6 +75,9 @@ export function PlaygroundPage() {
           break;
         case 'listening':
           setMicOn(e.isListening);
+          break;
+        case 'card':
+          setLines(l => [...l, {id: nextId++, sender: 'card', text: '', card: e.card}]);
           break;
       }
     };
@@ -176,6 +180,8 @@ export function PlaygroundPage() {
                 {lines.map(l =>
                   l.sender === 'system' ? (
                     <ChatSystemMessage key={l.id}>{l.text}</ChatSystemMessage>
+                  ) : l.sender === 'card' ? (
+                    <ToolCardMessage key={l.id} card={l.card!} refresh={api.refreshTool} name="小智" />
                   ) : (
                     <ChatMessage key={l.id} sender={l.sender} name={l.sender === 'assistant' ? '小智' : undefined}>
                       <ChatMessageBubble>{l.text}</ChatMessageBubble>

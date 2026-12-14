@@ -7,7 +7,19 @@ export type VoiceEvent =
   | {type: 'sentence'; text: string}
   | {type: 'tts'; state: 'start' | 'stop'}
   | {type: 'emotion'; emoji: string; emotion: string}
-  | {type: 'listening'; isListening: boolean};
+  | {type: 'listening'; isListening: boolean}
+  | {type: 'card'; card: ToolCard};
+
+/** A tool result the server thinks is worth showing (a live stream, telemetry, photos…). */
+export type ToolCard = {
+  type: 'tool_card';
+  tool: string;
+  title?: string;
+  refreshable: boolean;
+  args: Record<string, unknown>;
+  result: unknown;
+  at: number;
+};
 
 const IN_RATE = 16000;
 const FRAME_SAMPLES = (IN_RATE * 60) / 1000;
@@ -69,7 +81,7 @@ export class VoiceClient {
           type: 'hello',
           version: 1,
           transport: 'websocket',
-          features: {},
+          features: {tool_cards: true},
           audio_params: {format: 'pcm', sample_rate: IN_RATE, channels: 1, frame_duration: 60},
         }),
       );
@@ -101,6 +113,9 @@ export class VoiceClient {
           break;
         case 'stt':
           this.onEvent({type: 'stt', text: msg.text});
+          break;
+        case 'tool_card':
+          this.onEvent({type: 'card', card: msg as ToolCard});
           break;
         case 'llm':
           if (msg.emotion) this.onEvent({type: 'emotion', emoji: msg.text, emotion: msg.emotion});
