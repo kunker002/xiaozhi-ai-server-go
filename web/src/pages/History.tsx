@@ -72,7 +72,7 @@ export function HistoryPage() {
     }
     if (m.role === 'card') {
       const card = parseStoredCard(m.content);
-      if (card) items.push(<ToolCardMessage key={m.id} card={card} refresh={api.refreshTool} name="小智" />);
+      if (card) items.push(<ToolCardMessage key={m.id} card={card} refresh={api.refreshTool} sign={api.mediaSign} name="小智" />);
       continue;
     }
     items.push(

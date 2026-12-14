@@ -88,6 +88,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/mcp-servers/import", s.handleImportMCPServers)
 	api.HandleFunc("GET /api/test-client", s.handleTestClient)
 	api.HandleFunc("POST /api/tool-refresh", s.handleToolRefresh)
+	api.HandleFunc("POST /api/media-sign", s.handleMediaSign)
 	api.HandleFunc("GET /api/kaggle", s.handleGetKaggle)
 	api.HandleFunc("PUT /api/kaggle", s.handleSaveKaggle)
 	api.HandleFunc("POST /api/kaggle/test", s.handleTestKaggle)
@@ -107,6 +108,9 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("PUT /api/users/{id}", s.handleSaveUser)
 	api.HandleFunc("DELETE /api/users/{id}", s.handleDeleteUser)
 	mux.Handle("/api/", s.requireAdmin(api))
+	// Signed links: the signature is the credential, so <img> and <video> can use them.
+	mux.HandleFunc("GET /api/media-proxy", s.handleMediaProxy)
+	mux.HandleFunc("HEAD /api/media-proxy", s.handleMediaProxy)
 
 	// App user API (phone voice chat at /talk).
 	mux.HandleFunc("POST /api/user/login", s.handleUserLogin)
@@ -117,6 +121,7 @@ func (s *Server) Handler() http.Handler {
 	user.HandleFunc("GET /api/user/messages", s.handleUserMessages)
 	user.HandleFunc("DELETE /api/user/messages", s.handleUserClearMessages)
 	user.HandleFunc("POST /api/user/tool-refresh", s.handleToolRefresh)
+	user.HandleFunc("POST /api/user/media-sign", s.handleUserMediaSign)
 	mux.Handle("/api/user/", s.requireUser(user))
 
 	// Web console (single-page app).

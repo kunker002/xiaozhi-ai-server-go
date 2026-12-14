@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -128,4 +129,18 @@ func CheckPassword(hash, password string) bool {
 	}
 	got, err := pbkdf2.Key(sha256.New, password, salt, iter, len(want))
 	return err == nil && subtle.ConstantTimeCompare(got, want) == 1
+}
+
+// MediaSig signs a media proxy URL so a browser can load it in <img> / <video>,
+// which cannot send an Authorization header.
+func (s *Signer) MediaSig(url string, exp int64) string {
+	return s.sign(fmt.Sprintf("media|%d|%s", exp, url))
+}
+
+// VerifyMediaSig checks a signature made by MediaSig and that it has not expired.
+func (s *Signer) VerifyMediaSig(url string, exp int64, sig string) bool {
+	if time.Now().Unix() > exp {
+		return false
+	}
+	return hmac.Equal([]byte(sig), []byte(s.MediaSig(url, exp)))
 }

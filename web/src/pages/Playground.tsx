@@ -181,7 +181,7 @@ export function PlaygroundPage() {
                   l.sender === 'system' ? (
                     <ChatSystemMessage key={l.id}>{l.text}</ChatSystemMessage>
                   ) : l.sender === 'card' ? (
-                    <ToolCardMessage key={l.id} card={l.card!} refresh={api.refreshTool} name="小智" />
+                    <ToolCardMessage key={l.id} card={l.card!} refresh={api.refreshTool} sign={api.mediaSign} name="小智" />
                   ) : (
                     <ChatMessage key={l.id} sender={l.sender} name={l.sender === 'assistant' ? '小智' : undefined}>
                       <ChatMessageBubble>{l.text}</ChatMessageBubble>

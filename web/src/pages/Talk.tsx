@@ -525,7 +525,7 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
                   l.sender === 'system' ? (
                     <ChatSystemMessage key={l.id}>{l.text}</ChatSystemMessage>
                   ) : l.sender === 'card' ? (
-                    <ToolCardMessage key={l.id} card={l.card!} refresh={userApi.refreshTool} name={agentName} />
+                    <ToolCardMessage key={l.id} card={l.card!} refresh={userApi.refreshTool} sign={userApi.mediaSign} name={agentName} />
                   ) : (
                     <ChatMessage key={l.id} sender={l.sender} name={l.sender === 'assistant' ? agentName : undefined}>
                       <ChatMessageBubble>{l.text}</ChatMessageBubble>

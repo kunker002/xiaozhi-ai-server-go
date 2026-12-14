@@ -35,6 +35,43 @@ import {sampleOf, Telemetry, type Sample} from './Telemetry';
 /** Re-runs a read-only MCP tool on the server (the talk page and the console use different endpoints). */
 export type RefreshTool = (tool: string, args: unknown) => Promise<{result: unknown}>;
 
+/** Turns http:// media and stream URLs from a card into signed links through the server's proxy. */
+export type SignMedia = (urls: string[]) => Promise<{urls: Record<string, string>}>;
+
+const isHTTP = (u: string) => u.startsWith('http://');
+
+/**
+ * Loads http:// photos, videos and streams through the server (an https page may not load
+ * them, and a phone may not reach the dock's LAN). Returns null until the links are signed;
+ * if signing fails the original URLs are used.
+ */
+function useProxied(content: CardContent, sign: SignMedia | undefined): CardContent | null {
+  const urls = useMemo(() => {
+    const all = [...content.media.map(m => m.src), ...content.lives.flatMap(l => Object.values(l.urls))];
+    return [...new Set(all.filter(isHTTP))];
+  }, [content]);
+  const [map, setMap] = useState<Record<string, string> | null>(sign && urls.length ? null : {});
+  useEffect(() => {
+    if (!sign || !urls.length) return;
+    let alive = true;
+    sign(urls)
+      .then(r => alive && setMap(r.urls || {}))
+      .catch(() => alive && setMap({}));
+    return () => {
+      alive = false;
+    };
+  }, [sign, urls]);
+  return useMemo(() => {
+    if (!map) return null;
+    const to = (u: string) => map[u] ?? u;
+    return {
+      ...content,
+      media: content.media.map(m => ({...m, src: to(m.src)})),
+      lives: content.lives.map(l => ({...l, urls: Object.fromEntries(Object.entries(l.urls).map(([k, u]) => [k, to(u)]))})),
+    };
+  }, [content, map]);
+}
+
 type Open = {kind: 'live' | 'dashboard' | 'media'} | null;
 
 function Icon({children, ...p}: SVGProps<SVGSVGElement>) {
@@ -330,11 +367,22 @@ function MediaWindow({media, onClose}: {media: MediaItem[]; onClose: () => void}
 
 // ---- the card in the conversation ----
 
-export function ToolCardMessage({card, refresh, name}: {card: ToolCard; refresh?: RefreshTool; name?: string}) {
-  const content = useMemo(() => extractCard(parseResult(card.result)), [card.result]);
+export function ToolCardMessage({
+  card,
+  refresh,
+  sign,
+  name,
+}: {
+  card: ToolCard;
+  refresh?: RefreshTool;
+  sign?: SignMedia;
+  name?: string;
+}) {
+  const raw = useMemo(() => extractCard(parseResult(card.result)), [card.result]);
+  const content = useProxied(raw, sign);
   const [open, setOpen] = useState<Open>(null);
   const close = useRef(() => setOpen(null)).current;
-  if (isEmpty(content)) return null;
+  if (!content || isEmpty(content)) return null;
 
   const {lives, devices, media} = content;
   const drone = devices.find(d => d.kind === 'drone');

@@ -371,6 +371,7 @@ export const api = {
     u.id ? request<User>('PUT', `/api/users/${u.id}`, u) : request<User>('POST', '/api/users', u),
   deleteUser: (id: number) => request<void>('DELETE', `/api/users/${id}`),
   refreshTool: (tool: string, args: unknown) => request<{result: unknown}>('POST', '/api/tool-refresh', {tool, args}),
+  mediaSign: (urls: string[]) => request<{urls: Record<string, string>}>('POST', '/api/media-sign', {urls}),
 };
 
 /** API for app users on the phone talk page. */
@@ -385,6 +386,7 @@ export const userApi = {
   clearMessages: () => userRequest<void>('DELETE', '/api/user/messages'),
   refreshTool: (tool: string, args: unknown) =>
     userRequest<{result: unknown}>('POST', '/api/user/tool-refresh', {tool, args}),
+  mediaSign: (urls: string[]) => userRequest<{urls: Record<string, string>}>('POST', '/api/user/media-sign', {urls}),
 };
 
 export function formatTime(iso: string): string {
