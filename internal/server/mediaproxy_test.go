@@ -25,7 +25,7 @@ func TestMediaProxy(t *testing.T) {
 			http.ServeContent(w, r, "a.jpg", time.Time{}, bytes.NewReader(photo))
 		case "/live/s.m3u8":
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-			io.WriteString(w, "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:2,\nseg0.ts\n")
+			io.WriteString(w, "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:2,\nseg0.ts\n#EXTINF:2,\nhttp://localhost:1/live/seg1.ts\n")
 		case "/live/seg0.ts":
 			io.WriteString(w, "TS")
 		default:
@@ -102,9 +102,13 @@ func TestMediaProxy(t *testing.T) {
 	if _, again := get(signed[liveURL], "Range", "bytes=0-"); again != playlist[:len(again)] || !strings.Contains(again, "/api/media-proxy?") {
 		t.Errorf("ranged playlist not rewritten: %q", again)
 	}
+	// An absolute localhost segment is moved to the playlist's host (here also 127.0.0.1, so unchanged).
+	if !strings.Contains(playlist, "seg1.ts") {
+		t.Errorf("absolute segment dropped: %q", playlist)
+	}
 	var seg string
 	for _, l := range strings.Split(playlist, "\n") {
-		if strings.HasPrefix(l, "/api/media-proxy") {
+		if strings.HasPrefix(l, "/api/media-proxy") && strings.Contains(l, "seg0.ts") {
 			seg = l
 		}
 	}

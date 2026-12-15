@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/kunker002/xiaozhi-ai-server-go/internal/mediaurl"
 )
 
 // Media proxy: tool cards often link to http:// photos, videos and live streams (a
@@ -209,7 +211,8 @@ func (s *Server) rewritePlaylist(body []byte, base *url.URL) []byte {
 		if err != nil {
 			return ref
 		}
-		return s.signMedia(u.String())
+		// A segment on 127.0.0.1 lives on the playlist's own server.
+		return s.signMedia(mediaurl.ReplaceLoopback(u.String(), base.Hostname()))
 	}
 	var out bytes.Buffer
 	sc := bufio.NewScanner(bytes.NewReader(body))

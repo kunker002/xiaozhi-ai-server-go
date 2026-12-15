@@ -49,6 +49,12 @@ func TestToolMetaAndCallReadOnly(t *testing.T) {
 	if title, ro, ok := h.ToolMeta("start_live"); !ok || ro || title != "开启直播" {
 		t.Errorf("start_live meta = %q %v %v", title, ro, ok)
 	}
+	if host := h.ToolHost("get_device"); host != "127.0.0.1" {
+		t.Errorf("ToolHost = %q", host)
+	}
+	if host := h.ToolHost("nope"); host != "" {
+		t.Errorf("ToolHost(unknown) = %q", host)
+	}
 	if _, _, ok := h.ToolMeta("nope"); ok {
 		t.Error("unknown tool reported as known")
 	}

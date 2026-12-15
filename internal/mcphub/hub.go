@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"reflect"
@@ -546,6 +547,26 @@ func (h *Hub) ToolMeta(name string) (title string, readOnly bool, ok bool) {
 		return title, readOnly, true
 	}
 	return "", false, true
+}
+
+// ToolHost returns the host (without port) of the HTTP / SSE server that owns a tool,
+// or "" for stdio servers and unknown tools. Tool results that point at 127.0.0.1 mean
+// that server's machine, not ours.
+func (h *Hub) ToolHost(name string) string {
+	if h == nil {
+		return ""
+	}
+	h.mu.Lock()
+	r, ok := h.routes[name]
+	h.mu.Unlock()
+	if !ok || r.c.cfg.Transport == "stdio" {
+		return ""
+	}
+	u, err := url.Parse(r.c.cfg.URL)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
 }
 
 // CallReadOnly runs an external tool only if its server marks it read-only.

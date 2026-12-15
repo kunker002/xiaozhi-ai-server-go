@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/kunker002/xiaozhi-ai-server-go/internal/mediaurl"
 )
 
 // Tool cards: when a web client (the talk page or the console playground) says
@@ -51,6 +53,8 @@ func (s *Session) toolCard(name, args, result string) *ToolCard {
 	c := &ToolCard{Type: "tool_card", Tool: name, Args: a, Result: json.RawMessage(result), At: time.Now().UnixMilli()}
 	if s.m.mcp != nil {
 		c.Title, c.Refreshable, _ = s.m.mcp.ToolMeta(name)
+		// 127.0.0.1 in an external server's result means that server's machine.
+		c.Result = json.RawMessage(mediaurl.RewriteJSON(result, s.m.mcp.ToolHost(name)))
 	}
 	return c
 }
