@@ -22,6 +22,7 @@ import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {api, errorMessage} from '../api';
 import {VoiceClient, type ToolCard, type VoiceEvent} from '../voice';
 import {ToolCardMessage} from '../toolcards/ToolCardMessage';
+import {ThinkingMessage, type ThinkingPhase} from '../ThinkingMessage';
 import {Page} from '../Page';
 
 type Line = {id: number; sender: 'user' | 'assistant' | 'system' | 'card'; text: string; card?: ToolCard};
@@ -35,6 +36,7 @@ export function PlaygroundPage() {
   const [micOn, setMicOn] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [emotion, setEmotion] = useState('');
+  const [thinking, setThinking] = useState<ThinkingPhase | null>(null);
   const [lines, setLines] = useState<Line[]>([]);
   const [draft, setDraft] = useState('');
   const client = useRef<VoiceClient | null>(null);
@@ -48,15 +50,18 @@ export function PlaygroundPage() {
           if (e.status === 'closed') {
             setMicOn(false);
             setSpeaking(false);
+            setThinking(null);
             setLines(l => [...l, {id: nextId++, sender: 'system', text: `连接已断开${e.reason ? `：${e.reason}` : ''}`}]);
           }
           if (e.status === 'connected') setLines(l => [...l, {id: nextId++, sender: 'system', text: '已连接'}]);
           break;
         case 'stt':
           replying.current = false;
+          setThinking('thinking');
           setLines(l => [...l, {id: nextId++, sender: 'user', text: e.text}]);
           break;
         case 'sentence':
+          setThinking(null);
           setLines(l => {
             const last = l[l.length - 1];
             if (replying.current && last?.sender === 'assistant') {
@@ -68,7 +73,10 @@ export function PlaygroundPage() {
           break;
         case 'tts':
           setSpeaking(e.state === 'start');
-          if (e.state === 'stop') replying.current = false;
+          if (e.state === 'stop') {
+            replying.current = false;
+            setThinking(null);
+          }
           break;
         case 'emotion':
           setEmotion(`${e.emoji} ${e.emotion}`);
@@ -147,7 +155,10 @@ export function PlaygroundPage() {
                 isDisabled={!connected}
                 onClick={toggleMic}
               />
-              <Button label="打断" variant="ghost" isDisabled={!connected || !speaking} onClick={() => client.current?.abort()} />
+              <Button label="打断" variant="ghost" isDisabled={!connected || !(speaking || thinking)} onClick={() => {
+                client.current?.abort();
+                setThinking(null);
+              }} />
               <Button label="清空" variant="ghost" onClick={() => setLines([])} />
             </HStack>
             <Text type="supporting" color="secondary">
@@ -164,19 +175,23 @@ export function PlaygroundPage() {
                 onChange={setDraft}
                 placeholder={connected ? '输入文字发送给智能体…' : '请先连接'}
                 isDisabled={!connected}
-                isStopShown={speaking}
-                onStop={() => client.current?.abort()}
+                isStopShown={speaking || !!thinking}
+                onStop={() => {
+                  client.current?.abort();
+                  setThinking(null);
+                }}
                 onSubmit={text => {
                   const t = text.trim();
                   if (!t) return;
                   client.current?.sendText(t);
+                  setThinking('thinking');
                   setDraft('');
                 }}
               />
             }
             emptyState={<EmptyState title="开始对话" description="连接后说话或输入文字" isCompact />}>
-            {lines.length > 0 && (
-              <ChatMessageList isStreaming={speaking}>
+            {(lines.length > 0 || thinking) && (
+              <ChatMessageList isStreaming={speaking || !!thinking}>
                 {lines.map(l =>
                   l.sender === 'system' ? (
                     <ChatSystemMessage key={l.id}>{l.text}</ChatSystemMessage>
@@ -188,6 +203,7 @@ export function PlaygroundPage() {
                     </ChatMessage>
                   ),
                 )}
+                {thinking && <ThinkingMessage phase={thinking} name="小智" />}
               </ChatMessageList>
             )}
           </ChatLayout>

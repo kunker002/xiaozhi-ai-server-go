@@ -29,6 +29,7 @@ import {errorMessage, getUserToken, setUserToken, setUserUnauthorizedHandler, us
 import {VoiceClient, type ToolCard, type VoiceEvent} from '../voice';
 import {PhoneSensors} from '../sensors';
 import {parseStoredCard, ToolCardMessage} from '../toolcards/ToolCardMessage';
+import {ThinkingMessage, type ThinkingPhase} from '../ThinkingMessage';
 
 type Line = {id: number; sender: 'user' | 'assistant' | 'system' | 'card'; text: string; card?: ToolCard};
 type Mode = 'ptt' | 'handsfree' | 'text';
@@ -163,6 +164,8 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
   const [sendingClip, setSendingClip] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [emotion, setEmotion] = useState('');
+  // Shown from the moment a message is sent until the reply's first words arrive.
+  const [thinking, setThinking] = useState<ThinkingPhase | null>(null);
   const [lines, setLines] = useState<Line[]>([]);
   const [draft, setDraft] = useState('');
   const [error, setError] = useState('');
@@ -183,13 +186,16 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
           if (e.status === 'closed') {
             setListening(false);
             setSpeaking(false);
+            setThinking(null);
           }
           break;
         case 'stt':
           replying.current = false;
+          setThinking('thinking');
           setLines(l => [...l, {id: nextId++, sender: 'user', text: e.text}]);
           break;
         case 'sentence':
+          setThinking(null);
           setLines(l => {
             const last = l[l.length - 1];
             if (replying.current && last?.sender === 'assistant') {
@@ -201,7 +207,10 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
           break;
         case 'tts':
           setSpeaking(e.state === 'start');
-          if (e.state === 'stop') replying.current = false;
+          if (e.state === 'stop') {
+            replying.current = false;
+            setThinking(null);
+          }
           break;
         case 'emotion':
           setEmotion(e.emoji);
@@ -331,6 +340,7 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
         await ensureConnected();
         client.current!.sendClip(pcm);
         setClip(null);
+        setThinking('hearing');
       } finally {
         setSendingClip(false);
       }
@@ -363,7 +373,13 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
     run(async () => {
       await ensureConnected();
       client.current!.sendText(t);
+      setThinking('thinking');
     });
+  };
+
+  const abort = () => {
+    client.current?.abort();
+    setThinking(null);
   };
 
   const logout = () => {
@@ -397,7 +413,9 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
     ? '正在录音，松开后可回放'
     : clip
       ? '录好了，可以回放后再发送'
-      : speaking
+      : thinking
+        ? `${agentName}正在思考…`
+        : speaking
       ? `${agentName}正在说话…`
       : listening
         ? '正在聆听，说完停顿一下即可'
@@ -508,13 +526,13 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
             value={draft}
             onChange={setDraft}
             placeholder={`发消息给${agentName}…`}
-            isStopShown={speaking}
-            onStop={() => client.current?.abort()}
+            isStopShown={speaking || !!thinking}
+            onStop={abort}
             onSubmit={sendText}
           />
         )}
-        {mode !== 'text' && speaking && (
-          <Button label="打断" variant="ghost" size="sm" width="100%" onClick={() => client.current?.abort()} />
+        {mode !== 'text' && (speaking || thinking) && (
+          <Button label="打断" variant="ghost" size="sm" width="100%" onClick={abort} />
         )}
         {holding && <Badge label="录音中" variant="error" />}
       </VStack>
@@ -530,14 +548,14 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
         footer={controls}
         content={
           <LayoutContent role="main" padding={3}>
-            {lines.length === 0 ? (
+            {lines.length === 0 && !thinking ? (
               <EmptyState
                 title={`你好，我是${agentName}`}
                 description="按住下方按钮说话，松开后可以先回放，再点发送"
                 isCompact
               />
             ) : (
-              <ChatMessageList isStreaming={speaking}>
+              <ChatMessageList isStreaming={speaking || !!thinking}>
                 {lines.map(l =>
                   l.sender === 'system' ? (
                     <ChatSystemMessage key={l.id}>{l.text}</ChatSystemMessage>
@@ -549,6 +567,7 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
                     </ChatMessage>
                   ),
                 )}
+                {thinking && <ThinkingMessage phase={thinking} name={agentName} />}
               </ChatMessageList>
             )}
           </LayoutContent>
