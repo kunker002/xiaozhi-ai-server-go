@@ -115,7 +115,7 @@ make build    # 输出 bin/xiaozhi-server
 
 | 你说 | 调用的工具 | 卡片里能看 |
 | --- | --- | --- |
-| 「打开无人机直播」 | `start_live` / `get_live_streams` / `list_cameras` | **实时视频**（FLV 用 mpegts.js，HLS 用 hls.js，iPhone 原生 HLS），旁边是同一机场的实时仪表盘 |
+| 「打开无人机直播」 | `start_live` / `get_live_streams` / `list_cameras` | **实时视频**（默认 HTTP-FLV，用 mpegts.js；没有 FLV 地址或浏览器不支持时用 HLS），旁边是同一机场的实时仪表盘 |
 | 「看看机场 / 飞机状态」 | `get_flight_status` / `get_device` / `list_devices` | **仪表盘**：电量、相对高度、水平/垂直速度、距返航点、剩余飞行时间、风速、航向罗盘、舱盖、温湿度、降雨、起飞前检查，以及高度/速度曲线 |
 | 「看看刚才拍的照片」 | `list_media` | **图片与视频**：缩略图网格，点开大图可缩放、左右滑动、播放视频；**全景图**（文件名含 PANO 或 2:1 的照片）用 360° 查看器拖动环视 |
 

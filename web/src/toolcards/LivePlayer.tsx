@@ -19,11 +19,11 @@ function hasMSE() {
   return !!(w.MediaSource || w.ManagedMediaSource);
 }
 
-/** The protocol to try first: HLS where the browser plays it natively, otherwise low-latency FLV. */
+/** HTTP-FLV first (lowest latency); HLS only when there is no FLV URL or the browser cannot play FLV. */
 function preferred(urls: Record<string, string>): Kind | '' {
-  if (urls.hls && (nativeHLS() || !urls.flv)) return 'hls';
   if (urls.flv && hasMSE()) return 'flv';
   if (urls.hls) return 'hls';
+  if (urls.flv) return 'flv';
   return '';
 }
 
@@ -47,7 +47,11 @@ export function LivePlayer({urls}: {urls: Record<string, string>}) {
       if (kind === 'flv') {
         const mpegts = (await import('mpegts.js')).default;
         if (disposed) return;
-        if (!mpegts.isSupported()) return fail('当前浏览器不支持 FLV 播放，请切换到 HLS');
+        if (!mpegts.isSupported()) {
+          // No Media Source Extensions (older iPhones): fall back to HLS when there is one.
+          if (urls.hls) return setKind('hls');
+          return fail('当前浏览器不支持 FLV 播放');
+        }
         const p = mpegts.createPlayer(
           {type: 'flv', isLive: true, url},
           {enableStashBuffer: false, liveBufferLatencyChasing: true, lazyLoad: false},
@@ -83,7 +87,7 @@ export function LivePlayer({urls}: {urls: Record<string, string>}) {
       disposed = true;
       cleanup();
     };
-  }, [kind, url, retry]);
+  }, [kind, url, retry, urls.hls]);
 
   if (!playable.length) {
     return (
