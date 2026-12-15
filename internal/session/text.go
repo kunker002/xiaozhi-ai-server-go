@@ -122,3 +122,28 @@ func DetectEmotion(s string) (string, string, bool) {
 	}
 	return "", "", false
 }
+
+// promiseWords are phrases a model uses when it announces a check or an action
+// it is about to take ("我查一下", "稍等", "正在执行").
+var promiseWords = []string{
+	"稍等", "等一下", "等我", "请稍候", "马上查", "我查", "查一下", "查查", "查询一下", "看一下", "看下", "看看",
+	"确认一下", "我先", "正在执行", "正在查", "正在帮", "这就去", "马上帮", "马上去", "我去",
+}
+
+// PromisesAction reports whether a reply ends on a promise to check or act, rather than on an answer.
+func PromisesAction(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+	// A question waits for the user ("我先让它起飞，你看可以吗？"): never push the model to act on it.
+	if strings.HasSuffix(s, "？") || strings.HasSuffix(s, "?") || strings.HasSuffix(strings.TrimRight(s, "。！!"), "吗") {
+		return false
+	}
+	for _, w := range promiseWords {
+		if strings.Contains(s, w) {
+			return true
+		}
+	}
+	return false
+}

@@ -553,12 +553,14 @@ func (s *Session) chat(ctx context.Context, text string, push func(string)) {
 
 	emotionSent := false
 	var reply strings.Builder
+	turnStart := len(msgs)
+	nudged := false
 	for round := 0; round <= s.m.cfg.Chat.MaxToolRounds; round++ {
 		if round == s.m.cfg.Chat.MaxToolRounds {
 			tools = nil // force a final answer
 		}
 		splitter := NewSplitter()
-		var roundText strings.Builder
+		var roundText, reasoning strings.Builder
 		var calls []llm.ToolCall
 		var streamErr error
 		for d := range s.p.llm.Stream(ctx, msgs, tools) {
@@ -566,6 +568,7 @@ func (s *Session) chat(ctx context.Context, text string, push func(string)) {
 				streamErr = d.Err
 				break
 			}
+			reasoning.WriteString(d.Reasoning)
 			if d.Content != "" {
 				roundText.WriteString(d.Content)
 				if !emotionSent {
@@ -590,10 +593,18 @@ func (s *Session) chat(ctx context.Context, text string, push func(string)) {
 			return
 		}
 		if streamErr != nil {
-			s.log.Error("llm", "err", streamErr)
-			if roundText.Len() == 0 && reply.Len() == 0 {
-				push("抱歉，我现在有点忙，请稍后再试。")
+			s.log.Error("llm", "round", round, "err", streamErr)
+			if rest := splitter.Flush(); rest != "" {
+				push(rest)
 			}
+			// Never go silent after "let me check": say that it failed.
+			fallback := "抱歉，我现在有点忙，请稍后再试。"
+			if round > 0 || reply.Len() > 0 || roundText.Len() > 0 {
+				fallback = "抱歉，刚才查询出了点问题，没拿到结果，你可以再问我一次。"
+			}
+			push(fallback)
+			reply.WriteString(roundText.String())
+			reply.WriteString(fallback)
 			break
 		}
 		if rest := splitter.Flush(); rest != "" {
@@ -601,9 +612,20 @@ func (s *Session) chat(ctx context.Context, text string, push func(string)) {
 		}
 		reply.WriteString(roundText.String())
 		if len(calls) == 0 {
+			// The model said it would check or act ("稍等，我查一下") but called no tool:
+			// tell it once to actually call the tool, instead of ending the turn on a promise.
+			if !nudged && len(tools) > 0 && PromisesAction(roundText.String()) {
+				nudged = true
+				s.log.Info("llm promised an action without a tool call, nudging", "text", truncate(roundText.String(), 80))
+				msgs = append(msgs,
+					llm.Message{Role: "assistant", Content: roundText.String()},
+					llm.Message{Role: "user", Content: nudgeText},
+				)
+				continue
+			}
 			break
 		}
-		msgs = append(msgs, llm.Message{Role: "assistant", Content: roundText.String(), ToolCalls: calls})
+		msgs = append(msgs, llm.Message{Role: "assistant", Content: roundText.String(), ReasoningContent: reasoning.String(), ToolCalls: calls})
 		for _, c := range calls {
 			result, err := s.execTool(ctx, c)
 			if err != nil {
@@ -614,14 +636,44 @@ func (s *Session) chat(ctx context.Context, text string, push func(string)) {
 			s.log.Info("tool call", "name", c.Function.Name, "args", c.Function.Arguments, "result", truncate(result, 200))
 			msgs = append(msgs, llm.Message{Role: "tool", ToolCallID: c.ID, Content: result})
 		}
+		if ctx.Err() != nil {
+			return
+		}
+	}
+	// Keep this turn's tool calls and results in the dialogue, so later turns see that
+	// checks were really made (and with what result), not only the spoken text.
+	for _, m := range msgs[turnStart:] {
+		switch {
+		case m.Role == "user" && m.Content == nudgeText:
+			continue
+		case m.Role == "assistant" && len(m.ToolCalls) == 0:
+			continue // the spoken text is stored once below
+		case m.Role == "tool":
+			m.Content = truncate(m.Content, 1500)
+		}
+		m.ReasoningContent = ""
+		s.dialogue = append(s.dialogue, m)
 	}
 	if out := strings.TrimSpace(reply.String()); out != "" {
 		s.dialogue = append(s.dialogue, llm.Message{Role: "assistant", Content: out})
 		s.saveMessage("assistant", out)
 	}
-	if limit := s.p.agent.MaxHistory; limit > 0 && len(s.dialogue) > limit {
-		s.dialogue = s.dialogue[len(s.dialogue)-limit:]
+	s.dialogue = trimDialogue(s.dialogue, s.p.agent.MaxHistory)
+}
+
+// nudgeText is sent when the model promised to check or act but called no tool.
+const nudgeText = "（系统提示：你刚才说要去查询或执行操作，但并没有调用任何工具。请现在直接调用相应的工具，拿到真实结果后再简短回答用户；如果确实没有合适的工具，就直接如实告诉用户做不到。不要再说“稍等”。）"
+
+// trimDialogue keeps at most limit messages and starts the history at a user message,
+// so a tool result is never left without the assistant tool call it answers.
+func trimDialogue(d []llm.Message, limit int) []llm.Message {
+	if limit > 0 && len(d) > limit {
+		d = d[len(d)-limit:]
 	}
+	for len(d) > 0 && d[0].Role != "user" {
+		d = d[1:]
+	}
+	return d
 }
 
 func truncate(s string, n int) string {
@@ -637,7 +689,8 @@ func (s *Session) systemPrompt() string {
 	p := s.p.agent.SystemPrompt
 	p = strings.ReplaceAll(p, "{{current_time}}", now.Format("2006-01-02 15:04"))
 	p = strings.ReplaceAll(p, "{{device_id}}", s.deviceID)
-	return p + fmt.Sprintf("\n\n当前时间：%s 星期%s。你的回答会被转成语音播放，请使用口语化的简短回答，不要使用 Markdown、列表或表情以外的特殊符号。",
+	return p + fmt.Sprintf("\n\n当前时间：%s 星期%s。你的回答会被转成语音播放，请使用口语化的简短回答，不要使用 Markdown、列表或表情以外的特殊符号。"+
+		"需要查询状态或执行操作时，请在这一次回复里直接调用工具，不要只说“稍等”“我查一下”就结束；拿到工具结果后再按真实结果回答，没调用工具就不要说已经在执行或已经完成。",
 		now.Format("2006年01月02日 15:04"), weekdays[now.Weekday()])
 }
 
@@ -656,13 +709,8 @@ func (s *Session) loadHistory() {
 			s.dialogue = append(s.dialogue, llm.Message{Role: m.Role, Content: m.Content})
 		}
 	}
-	if len(s.dialogue) > limit {
-		s.dialogue = s.dialogue[len(s.dialogue)-limit:]
-	}
 	// A conversation must not start with an assistant turn.
-	for len(s.dialogue) > 0 && s.dialogue[0].Role != "user" {
-		s.dialogue = s.dialogue[1:]
-	}
+	s.dialogue = trimDialogue(s.dialogue, limit)
 }
 
 func (s *Session) saveMessage(role, content string) {

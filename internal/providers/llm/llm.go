@@ -15,10 +15,13 @@ import (
 )
 
 type Message struct {
-	Role       string     `json:"role"`
-	Content    string     `json:"content"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
+	Role    string `json:"role"`
+	Content string `json:"content"`
+	// ReasoningContent is the thinking text of a reasoning model (DeepSeek, Kimi, Qwen).
+	// Within one turn it must be sent back with the assistant's tool calls, or those APIs reject the request.
+	ReasoningContent string     `json:"reasoning_content,omitempty"`
+	ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID       string     `json:"tool_call_id,omitempty"`
 }
 
 type ToolCall struct {
@@ -47,6 +50,7 @@ type Function struct {
 // is set once, on the final delta, when the model asked for tools.
 type Delta struct {
 	Content   string
+	Reasoning string
 	ToolCalls []ToolCall
 	Err       error
 }
@@ -183,9 +187,9 @@ func (o *OpenAI) stream(ctx context.Context, msgs []Message, tools []Tool, ch ch
 			continue
 		}
 		for _, choice := range c.Choices {
-			if choice.Delta.Content != "" {
+			if choice.Delta.Content != "" || choice.Delta.ReasoningContent != "" {
 				select {
-				case ch <- Delta{Content: choice.Delta.Content}:
+				case ch <- Delta{Content: choice.Delta.Content, Reasoning: choice.Delta.ReasoningContent}:
 				case <-ctx.Done():
 					return ctx.Err()
 				}

@@ -52,3 +52,20 @@ func TestSplitterGroupsSentences(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+func TestPromisesAction(t *testing.T) {
+	for _, s := range []string{
+		"我看下设备和任务的实际状态。我查一下默认机场和飞行器的实时情况，稍等。",
+		"我查一下飞行器现在的实际位置和状态。",
+		"好的，我先让它拍全景，再返航。正在执行全景拍摄，稍等一下。",
+	} {
+		if !PromisesAction(s) {
+			t.Errorf("PromisesAction(%q) = false", s)
+		}
+	}
+	for _, s := range []string{"", "现在是下午三点。", "飞行器在机场里，电量百分之八十。", "我先让飞行器起飞到位，你看可以吗？"} {
+		if PromisesAction(s) {
+			t.Errorf("PromisesAction(%q) = true", s)
+		}
+	}
+}

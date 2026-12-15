@@ -37,6 +37,31 @@ func mockAI(t *testing.T) *httptest.Server {
 		w.Header().Set("Content-Type", "text/event-stream")
 		n := chatCalls.Add(1)
 		last := req.Messages[len(req.Messages)-1]
+		content, _ := last["content"].(string)
+		sse := func(parts ...string) {
+			for _, part := range parts {
+				b, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"content": part}}}})
+				fmt.Fprintf(w, "data: %s\n\n", b)
+			}
+			fmt.Fprint(w, "data: [DONE]\n\n")
+		}
+		switch {
+		case content == "现在几点了":
+			// The model promises to check but calls no tool; the server must nudge it.
+			sse("我查一下时间，", "稍等。")
+			return
+		case last["role"] == "user" && strings.Contains(content, "没有调用任何工具"):
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"reasoning_content":"要调用工具","tool_calls":[{"index":0,"id":"call_t","type":"function","function":{"name":"get_current_time","arguments":"{}"}}]}}]}`+"\n\n")
+			fmt.Fprint(w, "data: [DONE]\n\n")
+			return
+		case last["role"] == "tool" && last["tool_call_id"] == "call_t":
+			prev := req.Messages[len(req.Messages)-2]
+			if prev["reasoning_content"] != "要调用工具" {
+				t.Errorf("reasoning_content not sent back with the tool call: %v", prev)
+			}
+			sse("现在是下午三点。")
+			return
+		}
 		if last["role"] == "user" {
 			// First round: ask the device to change its volume via MCP.
 			hasTool, hasExternal := false, false
@@ -303,5 +328,24 @@ func TestVoiceRoundTrip(t *testing.T) {
 			}
 			break
 		}
+	}
+
+	// A reply that only promises to check ("我查一下，稍等") must not end the turn.
+	ws.WriteJSON(map[string]any{"type": "listen", "state": "detect", "text": "现在几点了"})
+	var spoken []string
+	for {
+		e := next()
+		if e.text == nil || e.text["type"] != "tts" {
+			continue
+		}
+		if e.text["state"] == "sentence_start" {
+			spoken = append(spoken, e.text["text"].(string))
+		}
+		if e.text["state"] == "stop" {
+			break
+		}
+	}
+	if len(spoken) == 0 || spoken[len(spoken)-1] != "现在是下午三点。" {
+		t.Fatalf("promise without a tool call was not followed up: %v", spoken)
 	}
 }
