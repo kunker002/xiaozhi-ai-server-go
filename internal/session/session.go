@@ -555,6 +555,7 @@ func (s *Session) chat(ctx context.Context, text string, push func(string)) {
 	var reply strings.Builder
 	turnStart := len(msgs)
 	nudged := false
+	usedTools := false
 	for round := 0; round <= s.m.cfg.Chat.MaxToolRounds; round++ {
 		if round == s.m.cfg.Chat.MaxToolRounds {
 			tools = nil // force a final answer
@@ -611,10 +612,18 @@ func (s *Session) chat(ctx context.Context, text string, push func(string)) {
 			push(rest)
 		}
 		reply.WriteString(roundText.String())
+		if len(calls) > 0 && tools == nil {
+			// Out of tool rounds and the model still wants tools: don't run them, since
+			// no round is left to speak the result.
+			s.log.Warn("llm asked for tools after the last round", "calls", len(calls))
+			calls = nil
+		}
 		if len(calls) == 0 {
 			// The model said it would check or act ("稍等，我查一下") but called no tool:
 			// tell it once to actually call the tool, instead of ending the turn on a promise.
-			if !nudged && len(tools) > 0 && PromisesAction(roundText.String()) {
+			// Only before any tool ran: after a tool started a task, "正在执行，稍等" is a real status,
+			// and pushing again could repeat an action (a second takeoff, an early return).
+			if !nudged && !usedTools && len(tools) > 0 && PromisesAction(roundText.String()) {
 				nudged = true
 				s.log.Info("llm promised an action without a tool call, nudging", "text", truncate(roundText.String(), 80))
 				msgs = append(msgs,
@@ -623,8 +632,18 @@ func (s *Session) chat(ctx context.Context, text string, push func(string)) {
 				)
 				continue
 			}
+			// Tools ran but the model then said nothing (or ran out of rounds): never end in silence.
+			if usedTools && strings.TrimSpace(roundText.String()) == "" {
+				fallback := "工具已经调用了，但我没整理好结果，你可以再问我一次。"
+				if round == s.m.cfg.Chat.MaxToolRounds {
+					fallback = "这件事步骤有点多，我先做到这里，你可以再告诉我下一步要做什么。"
+				}
+				push(fallback)
+				reply.WriteString(fallback)
+			}
 			break
 		}
+		usedTools = true
 		msgs = append(msgs, llm.Message{Role: "assistant", Content: roundText.String(), ReasoningContent: reasoning.String(), ToolCalls: calls})
 		for _, c := range calls {
 			result, err := s.execTool(ctx, c)
@@ -651,7 +670,8 @@ func (s *Session) chat(ctx context.Context, text string, push func(string)) {
 		case m.Role == "tool":
 			m.Content = truncate(m.Content, 1500)
 		}
-		m.ReasoningContent = ""
+		// reasoning_content stays on tool-call messages: Kimi's thinking models reject a history
+		// without it, and DeepSeek ignores it on earlier turns.
 		s.dialogue = append(s.dialogue, m)
 	}
 	if out := strings.TrimSpace(reply.String()); out != "" {
