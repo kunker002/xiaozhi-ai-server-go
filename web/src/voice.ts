@@ -1,6 +1,8 @@
 // Browser test client for the xiaozhi WebSocket protocol, using raw PCM audio
 // (audio_params.format = "pcm") so no Opus codec is needed in the browser.
 
+import type {PhoneSensors} from './sensors';
+
 export type VoiceEvent =
   | {type: 'status'; status: 'connecting' | 'connected' | 'closed'; reason?: string}
   | {type: 'stt'; text: string}
@@ -57,7 +59,11 @@ export class VoiceClient {
   private onHello: (() => void) | null = null;
   private onFail: ((reason: string) => void) | null = null;
 
-  constructor(private onEvent: (e: VoiceEvent) => void) {}
+  constructor(
+    private onEvent: (e: VoiceEvent) => void,
+    // Answers the server's MCP requests with the phone's sensor tools.
+    private sensors?: PhoneSensors,
+  ) {}
 
   /** Opens the WebSocket; resolves once the server's hello arrives. */
   connect(deviceId: string, clientId: string, token: string): Promise<void> {
@@ -81,7 +87,7 @@ export class VoiceClient {
           type: 'hello',
           version: 1,
           transport: 'websocket',
-          features: {tool_cards: true},
+          features: {tool_cards: true, mcp: !!this.sensors},
           audio_params: {format: 'pcm', sample_rate: IN_RATE, channels: 1, frame_duration: 60},
         }),
       );
@@ -113,6 +119,11 @@ export class VoiceClient {
           break;
         case 'stt':
           this.onEvent({type: 'stt', text: msg.text});
+          break;
+        case 'mcp':
+          this.sensors?.handle(msg.payload ?? {}).then(reply => {
+            if (reply && this.ws === ws) this.send({type: 'mcp', payload: reply});
+          });
           break;
         case 'tool_card':
           this.onEvent({type: 'card', card: msg as ToolCard});

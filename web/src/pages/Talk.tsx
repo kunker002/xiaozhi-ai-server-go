@@ -27,6 +27,7 @@ import {
 } from '@astryxdesign/core/Chat';
 import {errorMessage, getUserToken, setUserToken, setUserUnauthorizedHandler, userApi, type User} from '../api';
 import {VoiceClient, type ToolCard, type VoiceEvent} from '../voice';
+import {PhoneSensors} from '../sensors';
 import {parseStoredCard, ToolCardMessage} from '../toolcards/ToolCardMessage';
 
 type Line = {id: number; sender: 'user' | 'assistant' | 'system' | 'card'; text: string; card?: ToolCard};
@@ -170,6 +171,9 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
   const client = useRef<VoiceClient | null>(null);
   const replying = useRef(false);
   const connecting = useRef<Promise<void> | null>(null);
+  const [sensors] = useState(() => new PhoneSensors(() => setSensorsOn(sensors.enabled)));
+  const [sensorsOn, setSensorsOn] = useState(sensors.enabled);
+  const toast = useToast();
 
   useEffect(() => {
     const onEvent = (e: VoiceEvent) => {
@@ -210,9 +214,9 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
           break;
       }
     };
-    client.current = new VoiceClient(onEvent);
+    client.current = new VoiceClient(onEvent, sensors);
     return () => client.current?.dispose();
-  }, []);
+  }, [sensors]);
 
   // Profile and recent history.
   useEffect(() => {
@@ -368,6 +372,18 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
     onLogout();
   };
 
+  // Runs inside the menu tap: iOS grants orientation and motion only from a tap.
+  const toggleSensors = async () => {
+    if (sensors.enabled) {
+      sensors.disable();
+      toast({body: '已关闭位置和姿态共享'});
+      return;
+    }
+    const problems = await sensors.enable();
+    if (problems.length) setError(`部分传感器不可用：${problems.join('；')}`);
+    else toast({body: `已开启位置和姿态，可以问${agentName}“我在哪”或“我面朝哪个方向”`});
+  };
+
   const clearHistory = async () => {
     setClearing(false);
     await run(async () => {
@@ -405,7 +421,7 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
               {emotion ? `${agentName} ${emotion}` : agentName}
             </Heading>
             <Text type="supporting" color="secondary">
-              {statusText}
+              {sensorsOn ? `${statusText} · 位置和姿态已共享` : statusText}
             </Text>
           </VStack>
         </HStack>
@@ -414,6 +430,7 @@ function TalkPage({onLogout}: {onLogout: () => void}) {
           presentation="adaptive"
           alignment="end"
           items={[
+            {label: sensorsOn ? '关闭位置和姿态' : '开启位置和姿态', onClick: toggleSensors},
             {label: '修改密码', onClick: () => setChangingPw(true)},
             {label: '清空聊天记录', onClick: () => setClearing(true)},
             {type: 'divider'},
